@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "signal-viewer",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "cd /d signal-monitor && python -m streamlit run src/chart_app.py --server.port 8501 --server.headless true"],
+      "port": 8501
+    }
+  ]
+}

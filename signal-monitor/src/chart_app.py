@@ -1,0 +1,356 @@
+"""웹 앱 (Streamlit + Plotly). 로컬 실행 전용.
+
+탭
+- 차트: 종목별 캔들 차트, 시그널 마커, 중복 강조, 발생 이력, 사후 통계
+  - 차트 표시 기간: 차트와 발생 이력에 보이는 구간
+  - 통계 기간: 사후 수익률 통계를 계산하는 구간
+- 관심종목 관리: 종목 추가(시세 검증 후 저장), 목록 편집·삭제·활성화
+
+실행:
+    python -m streamlit run src/chart_app.py
+"""
+
+from __future__ import annotations
+
+from datetime import date
+
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+from src.backtest_stats import stats_table
+from src.collectors import fetch_ohlcv
+from src.collectors.base import DataError
+from src.config import CONFIG_DIR, ConfigError, Ticker, load_signal_settings, load_watchlist
+from src.pipeline import analyze_ticker
+from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW, confluence
+from src.signals.base import REGISTRY
+from src.watchlist_store import WATCHLIST_PATH, add_ticker, list_tickers, make_ticker, save_edits
+
+DISCLAIMER = "본 화면은 기술적 분석 참고 자료이며 투자 권유가 아닙니다. 과거 통계는 미래 수익을 보장하지 않습니다."
+MARKER_COLORS = ["#e4572e", "#17bebb", "#76b041", "#ffc914", "#6a4c93", "#f15bb5", "#00bbf9"]
+MARKET_LABEL = {"US": "미국", "KR": "국내"}
+DATA_START = date(1990, 1, 1)  # 전체 기간 조회를 위해 가능한 한 길게 받습니다 (캐시됨)
+
+# 기간 라벨 -> 일수 (None이면 전체)
+PERIODS: dict[str, int | None] = {"3개월": 92, "6개월": 183, "1년": 365, "2년": 730, "5년": 1825, "전체": None}
+DEFAULT_DISPLAY = "1년"
+DEFAULT_STATS = "전체"
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_prices(market: str, code: str) -> pd.DataFrame:
+    """시세 조회. 캐시 키를 단순 타입으로 두기 위해 Ticker 대신 값을 받습니다."""
+    end = date.fromordinal(date.today().toordinal() + 1)
+    return fetch_ohlcv(Ticker(ticker=code, market=market, name=code), DATA_START, end)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_tickers() -> list[dict]:
+    """활성 종목만 반환 (차트 탭용)."""
+    return [
+        {"ticker": t.ticker, "market": t.market, "name": t.name, "target_price": t.target_price, "overrides": t.overrides}
+        for t in load_watchlist(WATCHLIST_PATH)
+    ]
+
+
+def _slice(df: pd.DataFrame, days: int | None) -> pd.DataFrame:
+    """마지막 봉 기준 최근 days일만 남깁니다. None이면 전체."""
+    if days is None:
+        return df
+    return df[df.index >= df.index[-1] - pd.Timedelta(days=days)]
+
+
+def _window_frame(results: dict[str, pd.DataFrame], window: int) -> pd.DataFrame:
+    trig = pd.DataFrame({sid: r["triggered"].astype(bool) for sid, r in results.items()}).astype(int)
+    return trig.rolling(window, min_periods=1).max().astype(bool)
+
+
+def build_chart(
+    df: pd.DataFrame,
+    res,
+    names: dict[str, str],
+    families: dict[str, str],
+    sel_ids: list[str],
+    window: int,
+    min_n: int,
+    mode: str,
+    display_days: int | None,
+) -> go.Figure:
+    view = _slice(df, display_days)
+    fig = go.Figure()
+    fig.add_trace(
+        go.Candlestick(
+            x=view.index,
+            open=view["open"],
+            high=view["high"],
+            low=view["low"],
+            close=view["close"],
+            name="가격",
+            increasing_line_color="#d62728",
+            decreasing_line_color="#1f77b4",
+        )
+    )
+    close = df["close"]
+    fig.add_trace(go.Scatter(x=view.index, y=close.rolling(20).mean().loc[view.index], name="SMA20", line=dict(width=1)))
+    fig.add_trace(go.Scatter(x=view.index, y=close.rolling(60).mean().loc[view.index], name="SMA60", line=dict(width=1)))
+
+    if sel_ids:
+        results = {sid: res.signal_results[sid] for sid in sel_ids}
+        conf = confluence(results, families, window).loc[view.index]
+        win = _window_frame(results, window).loc[view.index]
+
+        metric = conf["family_count"] if mode == "패밀리" else conf["matched_count"]
+        hit_dates = metric[metric >= min_n].index
+        if len(hit_dates):
+            hover = [
+                f"{d.date()}<br>" + "<br>".join(names[s] for s in win.columns if win.loc[d, s])
+                for d in hit_dates
+            ]
+            fig.add_trace(
+                go.Scatter(
+                    x=hit_dates,
+                    y=view.loc[hit_dates, "high"] * 1.03,
+                    mode="markers",
+                    marker=dict(symbol="star", size=14, color="#ffb703", line=dict(width=1, color="#333")),
+                    name=f"중복 {min_n}개 이상 ({mode})",
+                    text=hover,
+                    hovertemplate="%{text}<extra></extra>",
+                )
+            )
+
+        for i, sid in enumerate(sel_ids):
+            t = results[sid]["triggered"].loc[view.index]
+            dates = t[t].index
+            if len(dates) == 0:
+                continue
+            notes = results[sid]["note"].loc[dates]
+            fig.add_trace(
+                go.Scatter(
+                    x=dates,
+                    y=view.loc[dates, "low"] * 0.97,
+                    mode="markers",
+                    marker=dict(symbol="circle", size=8, color=MARKER_COLORS[i % len(MARKER_COLORS)]),
+                    name=names[sid],
+                    text=notes.values,
+                    hovertemplate=f"{names[sid]}<br>%{{x|%Y-%m-%d}}<br>%{{text}}<extra></extra>",
+                )
+            )
+
+    fig.update_layout(
+        height=620,
+        margin=dict(l=10, r=10, t=30, b=10),
+        xaxis_rangeslider_visible=False,
+        legend=dict(orientation="h", y=1.08, x=0),
+        hovermode="x unified",
+    )
+    return fig
+
+
+def render_manage() -> None:
+    st.subheader("종목 추가")
+    st.caption("추가하기 전에 시세를 한 번 조회해서, 데이터가 없는 종목은 등록되지 않습니다.")
+    with st.form("add_ticker", clear_on_submit=True):
+        c1, c2 = st.columns(2)
+        market = c1.selectbox("시장", ["US", "KR"], format_func=lambda m: MARKET_LABEL[m])
+        code = c2.text_input("종목 코드", placeholder="예: AAPL, 005930")
+        c3, c4 = st.columns(2)
+        name = c3.text_input("표시 이름 (선택)")
+        target = c4.number_input("목표 매수가 (선택, 0이면 없음)", min_value=0.0, value=0.0, step=1.0)
+        submitted = st.form_submit_button("검증 후 추가")
+
+    if submitted:
+        try:
+            candidate = make_ticker(market, code.strip(), name.strip(), target or None)
+            with st.spinner(f"{candidate.ticker} 시세 확인 중..."):
+                df = load_prices(candidate.market, candidate.ticker)
+            add_ticker(WATCHLIST_PATH, candidate)
+            load_tickers.clear()
+            st.success(f"추가했습니다: {candidate.name} ({candidate.ticker}) · 최근 기준일 {df.index[-1].date()}")
+        except DataError as exc:
+            st.error(f"시세를 확인할 수 없어 추가하지 않았습니다: {exc}")
+        except ValueError as exc:
+            st.error(str(exc))
+        except ConfigError as exc:
+            st.error(f"설정 파일 오류: {exc}")
+
+    st.subheader("등록 종목")
+    try:
+        all_tickers = list_tickers(WATCHLIST_PATH)
+    except ConfigError as exc:
+        st.error(f"설정 파일 오류: {exc}")
+        return
+    if not all_tickers:
+        st.info("등록된 종목이 없습니다. 위에서 추가하세요.")
+        return
+
+    rows = [
+        {
+            "활성": t.enabled,
+            "시장": t.market,
+            "코드": t.ticker,
+            "이름": t.name,
+            "목표가": t.target_price,
+            "삭제": False,
+        }
+        for t in all_tickers
+    ]
+    edited = st.data_editor(
+        pd.DataFrame(rows),
+        key="watchlist_editor",
+        hide_index=True,
+        num_rows="fixed",
+        use_container_width=True,
+        column_config={
+            "활성": st.column_config.CheckboxColumn("활성", help="끄면 차트와 리포트에서 제외됩니다"),
+            "시장": st.column_config.TextColumn("시장", disabled=True),
+            "코드": st.column_config.TextColumn("코드", disabled=True),
+            "이름": st.column_config.TextColumn("이름"),
+            "목표가": st.column_config.NumberColumn("목표가", min_value=0.0, step=1.0, help="비우거나 0이면 없음"),
+            "삭제": st.column_config.CheckboxColumn("삭제"),
+        },
+    )
+    if st.button("변경사항 저장", type="primary"):
+        keep = edited[~edited["삭제"].fillna(False).astype(bool)]
+        payload = [
+            {
+                "market": r["시장"],
+                "ticker": r["코드"],
+                "name": r["이름"],
+                "target_price": r["목표가"],
+                "enabled": bool(r["활성"]),
+            }
+            for _, r in keep.iterrows()
+        ]
+        try:
+            save_edits(WATCHLIST_PATH, payload)
+            load_tickers.clear()
+            removed = len(edited) - len(keep)
+            st.success(f"저장했습니다. 삭제 {removed}건, 남은 종목 {len(keep)}건")
+        except ValueError as exc:
+            st.error(str(exc))
+
+
+def render_chart() -> None:
+    try:
+        tickers = load_tickers()
+    except ConfigError as exc:
+        st.error(f"설정 오류: {exc}")
+        return
+    if not tickers:
+        st.info("활성화된 관심 종목이 없습니다. '관심종목 관리' 탭에서 추가하세요.")
+        return
+
+    labels = {f"{t['name']} ({t['ticker']})": t for t in tickers}
+    period_labels = list(PERIODS)
+    with st.sidebar:
+        st.header("차트 설정")
+        choice = st.selectbox("종목", list(labels))
+        display_label = st.selectbox("차트 표시 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
+        stats_label = st.selectbox("통계 기간", period_labels, index=period_labels.index(DEFAULT_STATS))
+        window = st.slider("중복 판정 기간 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
+        mode = st.radio("중복 집계 기준", ["패밀리", "시그널"], horizontal=True)
+
+    display_days = PERIODS[display_label]
+    stats_days = PERIODS[stats_label]
+
+    t_cfg = labels[choice]
+    ticker = Ticker(
+        ticker=t_cfg["ticker"],
+        market=t_cfg["market"],
+        name=t_cfg["name"],
+        target_price=t_cfg["target_price"],
+        overrides=t_cfg["overrides"],
+    )
+
+    settings = load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY)
+    all_ids = list(settings)
+    default_ids = [sid for sid in all_ids if settings[sid].enabled]
+    with st.sidebar:
+        sel_ids = st.multiselect("표시할 시그널", all_ids, default=default_ids, format_func=lambda s: REGISTRY[s].name)
+        min_n = st.number_input("중복 강조 기준 (최소 개수)", min_value=1, max_value=max(len(sel_ids), 1), value=min(2, max(len(sel_ids), 1)))
+
+    try:
+        df = load_prices(ticker.market, ticker.ticker)
+    except DataError as exc:
+        st.error(f"시세를 가져오지 못했습니다: {exc}")
+        return
+
+    for sid in settings:
+        settings[sid].enabled = sid in sel_ids
+    if not sel_ids:
+        st.info("표시할 시그널을 1개 이상 선택하세요.")
+        return
+    try:
+        res = analyze_ticker(ticker, df, settings, window=window)
+    except DataError as exc:
+        st.error(str(exc))
+        return
+
+    names = {sid: REGISTRY[sid].name for sid in REGISTRY}
+    families = {sid: settings[sid].family for sid in sel_ids}
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("현재가", f"{df['close'].iloc[-1]:,.2f}" if ticker.market == "US" else f"{df['close'].iloc[-1]:,.0f}")
+    c2.metric("기준일", str(df.index[-1].date()))
+    c3.metric("중복 (패밀리 / 시그널)", f"{res.snapshot['family_count']} / {res.snapshot['matched_count']}")
+    c4.metric("데이터 상태", "지연" if res.stale else "정상")
+
+    fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
+    st.plotly_chart(fig, use_container_width=True)
+
+    view_df = _slice(df, display_days)
+    st.subheader(f"시그널 발생 이력 (표시 기간: {display_label})")
+    view_start = view_df.index[0]
+    rows = []
+    for sid in sel_ids:
+        r = res.signal_results[sid]
+        t = r["triggered"]
+        for d in t[t & (t.index >= view_start)].index:
+            rows.append({"날짜": d.date(), "시그널": names[sid], "패밀리": settings[sid].family, "근거": r["note"].loc[d]})
+    if rows:
+        hist = pd.DataFrame(rows).sort_values("날짜", ascending=False)
+        st.dataframe(hist, use_container_width=True, hide_index=True)
+    else:
+        st.write("표시 기간에 발생한 시그널이 없습니다.")
+
+    stats_df = _slice(df, stats_days)
+    stats_results = {sid: res.signal_results[sid].loc[stats_df.index] for sid in sel_ids}
+    stats = stats_table(stats_df, stats_results)
+    st.subheader(f"사후 수익률 통계 (통계 기간: {stats_label}, 종가 기준)")
+    stats = stats.copy()
+    stats["시그널"] = stats["signal_id"].map(names)
+    stats = stats.rename(
+        columns={
+            "horizon_days": "보유 거래일",
+            "n": "발생 횟수",
+            "mean_pct": "평균 수익률(%)",
+            "median_pct": "중앙값(%)",
+            "win_rate_pct": "승률(%)",
+            "baseline_win_rate_pct": "기준선 승률(%)",
+            "win_rate_diff_pp": "차이(%p)",
+            "small_sample": "표본 부족",
+        }
+    )
+    cols = ["시그널", "보유 거래일", "발생 횟수", "승률(%)", "기준선 승률(%)", "차이(%p)", "평균 수익률(%)", "중앙값(%)", "표본 부족"]
+    st.dataframe(stats[cols].round(2), use_container_width=True, hide_index=True)
+    st.caption(
+        "기준선 승률은 같은 종목의 해당 통계 기간 전체 날짜에서 보유 기간 뒤 상승한 비율입니다. "
+        "차이가 0보다 커야 시그널이 확률을 높인다고 볼 수 있습니다. "
+        "표본 부족(30건 미만)은 참고용이며, 체결 비용과 슬리피지는 반영하지 않았습니다."
+    )
+
+
+def main() -> None:
+    st.set_page_config(page_title="매수 시그널 뷰어", layout="wide")
+    st.title("매수 시그널 뷰어")
+    st.caption(DISCLAIMER)
+
+    tab_chart, tab_manage = st.tabs(["차트", "관심종목 관리"])
+    with tab_manage:
+        render_manage()
+    with tab_chart:
+        render_chart()
+
+
+main()

@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>현재 날씨 조회</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="container">
+    <h1>현재 날씨</h1>
+    <p class="subtitle">위치를 입력하면 현재 기온, 습도, 강수량을 보여드려요.</p>
+
+    <form id="search-form" class="search-form" autocomplete="off">
+      <input
+        type="text"
+        id="location-input"
+        placeholder="예: 서울, Tokyo, New York"
+        aria-label="위치 입력"
+        required
+      >
+      <button type="submit" id="search-btn">조회</button>
+    </form>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+
+    <ul id="candidates" class="candidates" hidden></ul>
+
+    <section id="result" class="result" hidden>
+      <h2 id="location-name"></h2>
+      <p id="observed-time" class="observed-time"></p>
+
+      <div class="cards">
+        <article class="card">
+          <span class="card-label">기온</span>
+          <span class="card-value" id="temperature">-</span>
+        </article>
+        <article class="card">
+          <span class="card-label">습도</span>
+          <span class="card-value" id="humidity">-</span>
+        </article>
+        <article class="card">
+          <span class="card-label">강수량</span>
+          <span class="card-value" id="precipitation">-</span>
+        </article>
+      </div>
+    </section>
+
+    <section id="fashion" class="fashion" hidden>
+      <h2>오늘의 패션 추천</h2>
+      <p class="fashion-note">
+        테스트용 기능입니다. OpenAI API 키는 입력란에만 넣고, 페이지를 벗어나면 사라집니다.
+      </p>
+
+      <form id="fashion-form" class="fashion-form" autocomplete="off">
+        <label for="api-key-input" class="sr-only">OpenAI API 키</label>
+        <input
+          type="password"
+          id="api-key-input"
+          placeholder="sk-... (OpenAI API 키)"
+          spellcheck="false"
+        >
+        <button type="submit" id="fashion-btn">패션 추천 받기</button>
+      </form>
+
+      <p id="fashion-status" class="status" role="status" aria-live="polite"></p>
+      <div id="fashion-output" class="fashion-output" hidden></div>
+    </section>
+
+    <p class="attribution">
+      날씨 데이터: <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>
+    </p>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>

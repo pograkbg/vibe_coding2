@@ -1,0 +1,45 @@
+{
+  "_comment": "1차 MVP 시그널 7종 (가격·거래량 6종 + 목표가 1종). family: momentum | trend | volume | valuation",
+  "signals": {
+    "RSI_REBOUND": {
+      "enabled": true,
+      "family": "momentum",
+      "params": { "period": 14, "threshold": 30 }
+    },
+    "MACD_BULL_CROSS": {
+      "enabled": true,
+      "family": "momentum",
+      "params": { "fast": 12, "slow": 26, "signal": 9 }
+    },
+    "MA_GOLDEN_CROSS": {
+      "enabled": true,
+      "family": "trend",
+      "params": { "short": 20, "long": 60 }
+    },
+    "MA_PULLBACK_SUPPORT": {
+      "enabled": true,
+      "family": "trend",
+      "params": { "window": 20, "band": 0.01 }
+    },
+    "BREAKOUT_20D": {
+      "enabled": true,
+      "family": "trend",
+      "params": { "window": 20 }
+    },
+    "VOLUME_SPIKE": {
+      "enabled": true,
+      "family": "volume",
+      "params": { "window": 20, "multiple": 2.0 }
+    },
+    "TARGET_PRICE_HIT": {
+      "enabled": true,
+      "family": "valuation",
+      "params": {}
+    },
+    "COMBO_RSI_MACD": {
+      "enabled": true,
+      "family": "momentum",
+      "params": { "rsi_period": 14, "rsi_threshold": 35, "lookback": 5, "macd_fast": 12, "macd_slow": 26, "macd_signal": 9 }
+    }
+  }
+}

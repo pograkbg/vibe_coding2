@@ -1,0 +1,240 @@
+"""MVP 실행 진입점 (CLI).
+
+사용 예:
+    python -m src.run_daily
+    python -m src.run_daily --window 3
+    python -m src.run_daily --signals RSI_REBOUND,VOLUME_SPIKE
+    python -m src.run_daily --only 005930 --no-cache
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+from src.collectors import fetch_ohlcv
+from src.collectors.base import DataError
+from src.config import (
+    CONFIG_DIR,
+    LOG_DIR,
+    REPORT_DIR,
+    ConfigError,
+    load_signal_settings,
+    load_watchlist,
+)
+from src.pipeline import TickerResult, analyze_ticker
+from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW
+from src.signals.base import REGISTRY
+
+logger = logging.getLogger("signal_monitor")
+
+DISCLAIMER = "본 결과는 기술적 분석 참고 자료이며 투자 권유가 아닙니다. 과거 통계는 미래 수익을 보장하지 않습니다."
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="매수 시그널 MVP 실행")
+    p.add_argument("--config-dir", type=Path, default=CONFIG_DIR)
+    p.add_argument("--window", type=int, default=1, help=f"중복 판정 윈도우(거래일), {MIN_WINDOW}~{MAX_WINDOW}")
+    p.add_argument("--signals", type=str, default="", help="쉼표로 구분한 시그널 ID (생략 시 설정값 사용)")
+    p.add_argument("--only", type=str, default="", help="특정 종목 코드만 실행 (쉼표 구분)")
+    p.add_argument("--lookback-years", type=int, default=4, help="사후 통계용 과거 데이터 기간")
+    p.add_argument("--sleep", type=float, default=0.5, help="종목 간 호출 간격(초)")
+    p.add_argument("--no-cache", action="store_true", help="캐시를 무시하고 다시 수집")
+    p.add_argument("--debug", action="store_true")
+    args = p.parse_args(argv)
+    if not MIN_WINDOW <= args.window <= MAX_WINDOW:
+        p.error(f"--window는 {MIN_WINDOW}~{MAX_WINDOW} 사이여야 합니다")
+    return args
+
+
+def setup_logging(debug: bool) -> None:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    level = logging.DEBUG if debug else logging.INFO
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    file_handler = logging.FileHandler(LOG_DIR / f"run_{datetime.now():%Y%m%d}.log", encoding="utf-8")
+    file_handler.setFormatter(fmt)
+    stream = logging.StreamHandler(sys.stderr)
+    stream.setFormatter(fmt)
+    root = logging.getLogger("signal_monitor")
+    root.setLevel(level)
+    root.handlers = [file_handler, stream]
+    logging.getLogger("src").setLevel(level)
+    logging.getLogger("src").handlers = [file_handler, stream]
+
+
+def _split(csv: str) -> set[str]:
+    return {s.strip() for s in csv.split(",") if s.strip()}
+
+
+def run(args: argparse.Namespace, today: date | None = None) -> tuple[list[TickerResult], list[tuple[str, str]]]:
+    today = today or date.today()
+    start = today - timedelta(days=365 * args.lookback_years)
+    end = today + timedelta(days=1)  # 종료일 미포함 API 대응
+
+    tickers = load_watchlist(args.config_dir / "watchlist.json")
+    if args.only:
+        wanted_tickers = _split(args.only)
+        tickers = [t for t in tickers if t.ticker in wanted_tickers]
+    if not tickers:
+        raise ConfigError("실행할 종목이 없습니다 (watchlist.json 확인)")
+
+    settings = load_signal_settings(args.config_dir / "signals.json", REGISTRY)
+    if args.signals:
+        wanted_signals = _split(args.signals)
+        unknown = wanted_signals - set(REGISTRY)
+        if unknown:
+            raise ConfigError(f"알 수 없는 시그널 ID: {sorted(unknown)}")
+        for sid, st in settings.items():
+            st.enabled = sid in wanted_signals
+
+    results: list[TickerResult] = []
+    failures: list[tuple[str, str]] = []
+    for i, ticker in enumerate(tickers):
+        label = f"{ticker.market} {ticker.ticker}"
+        try:
+            df = fetch_ohlcv(ticker, start, end, use_cache=not args.no_cache)
+            results.append(analyze_ticker(ticker, df, settings, window=args.window))
+            logger.info("완료: %s (%s)", label, ticker.name)
+        except (DataError, ValueError, KeyError) as exc:
+            logger.error("실패: %s - %s", label, exc)
+            failures.append((label, str(exc)))
+        except Exception as exc:  # 종목 단위 격리: 예상치 못한 오류도 전체를 멈추지 않음
+            logger.exception("예상치 못한 오류: %s", label)
+            failures.append((label, f"{type(exc).__name__}: {exc}"))
+        if i < len(tickers) - 1 and args.sleep > 0:
+            time.sleep(args.sleep)
+    return results, failures
+
+
+def _fmt_price(value: float, currency: str) -> str:
+    return f"${value:,.2f}" if currency == "USD" else f"₩{value:,.0f}"
+
+
+def _stat_lookup(res: TickerResult, sid: str, horizon: int) -> str:
+    row = res.stats[(res.stats["signal_id"] == sid) & (res.stats["horizon_days"] == horizon)]
+    if row.empty:
+        return "-"
+    r = row.iloc[0]
+    if r["n"] == 0:
+        return "발생 없음"
+    tag = " (표본 부족)" if r["small_sample"] else ""
+    return f"승률 {r['win_rate_pct']:.0f}% / 평균 {r['mean_pct']:+.2f}% (n={int(r['n'])}){tag}"
+
+
+def format_report(results: list[TickerResult], failures: list[tuple[str, str]], window: int) -> str:
+    lines: list[str] = []
+    lines.append(f"매수 시그널 MVP 리포트 | 실행 {datetime.now():%Y-%m-%d %H:%M} | 윈도우 {window}거래일")
+    lines.append("")
+
+    ordered = sorted(
+        results,
+        key=lambda r: (-r.snapshot["family_count"], -r.snapshot["matched_count"], r.ticker.name),
+    )
+    rows = []
+    for r in ordered:
+        snap = r.snapshot
+        names = " + ".join(m["name"] for m in snap["matched"]) or "-"
+        tags = []
+        if snap["matched_count"] == 0:
+            tags.append("포착 없음")
+        if r.stale:
+            tags.append("데이터 지연")
+        rows.append(
+            {
+                "종목": f"{r.ticker.name} ({r.ticker.ticker})",
+                "시장": r.ticker.market,
+                "기준일": r.as_of.isoformat(),
+                "현재가": _fmt_price(r.last_close, r.currency),
+                "패밀리": snap["family_count"],
+                "시그널": snap["matched_count"],
+                "포착 시그널": names,
+                "비고": ", ".join(tags) or "-",
+            }
+        )
+    if rows:
+        lines.append(pd.DataFrame(rows).to_string(index=False))
+    else:
+        lines.append("분석된 종목이 없습니다.")
+
+    details = [r for r in ordered if r.snapshot["matched"]]
+    if details:
+        lines.append("")
+        lines.append("[포착 상세] (사후 통계: 발생 후 20거래일 기준)")
+        for r in details:
+            lines.append(f"- {r.ticker.name} ({r.ticker.ticker})")
+            for m in r.snapshot["matched"]:
+                stat = _stat_lookup(r, m["id"], 20)
+                lines.append(f"    · {m['name']} [{m['family']}] {m['note']} @ {pd.Timestamp(m['date']).date()} | {stat}")
+
+    if failures:
+        lines.append("")
+        lines.append("[실패 종목]")
+        for label, msg in failures:
+            lines.append(f"- {label}: {msg}")
+
+    lines.append("")
+    lines.append(DISCLAIMER)
+    return "\n".join(lines)
+
+
+def write_reports(results: list[TickerResult], run_date: date, out_dir: Path = REPORT_DIR) -> tuple[Path, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    snap_rows = []
+    stat_frames = []
+    for r in results:
+        s = r.snapshot
+        snap_rows.append(
+            {
+                "ticker": r.ticker.ticker,
+                "market": r.ticker.market,
+                "name": r.ticker.name,
+                "as_of": r.as_of.isoformat(),
+                "last_close": r.last_close,
+                "currency": r.currency,
+                "matched_count": s["matched_count"],
+                "family_count": s["family_count"],
+                "matched_signals": ";".join(m["id"] for m in s["matched"]),
+                "stale": r.stale,
+            }
+        )
+        st = r.stats.copy()
+        st.insert(0, "ticker", r.ticker.ticker)
+        stat_frames.append(st)
+
+    snap_path = out_dir / f"snapshot_{run_date:%Y%m%d}.csv"
+    stats_path = out_dir / f"stats_{run_date:%Y%m%d}.csv"
+    pd.DataFrame(snap_rows).to_csv(snap_path, index=False, encoding="utf-8-sig")
+    stats_df = pd.concat(stat_frames, ignore_index=True) if stat_frames else pd.DataFrame()
+    stats_df.to_csv(stats_path, index=False, encoding="utf-8-sig")
+    return snap_path, stats_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Windows 콘솔(cp949)에서도 ₩ 등 문자를 출력할 수 있도록 UTF-8로 전환
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+    args = parse_args(argv)
+    setup_logging(args.debug)
+    try:
+        results, failures = run(args)
+    except ConfigError as exc:
+        logger.error("설정 오류: %s", exc)
+        return 1
+
+    print(format_report(results, failures, args.window))
+    if results:
+        snap_path, stats_path = write_reports(results, date.today())
+        print(f"\n저장: {snap_path}\n저장: {stats_path}")
+    return 0 if results else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

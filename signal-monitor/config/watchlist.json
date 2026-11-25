@@ -1,0 +1,42 @@
+{
+  "tickers": [
+    {
+      "ticker": "AAPL",
+      "market": "US",
+      "name": "Apple",
+      "asset_type": "stock",
+      "target_price": null,
+      "overrides": {},
+      "enabled": true
+    },
+    {
+      "ticker": "SPY",
+      "market": "US",
+      "name": "SPDR S&P 500 ETF",
+      "asset_type": "etf",
+      "target_price": null,
+      "overrides": {},
+      "enabled": true
+    },
+    {
+      "ticker": "005930",
+      "market": "KR",
+      "name": "삼성전자",
+      "asset_type": "stock",
+      "target_price": null,
+      "overrides": {
+        "RSI_REBOUND": { "threshold": 30 }
+      },
+      "enabled": true
+    },
+    {
+      "ticker": "069500",
+      "market": "KR",
+      "name": "KODEX 200",
+      "asset_type": "etf",
+      "target_price": null,
+      "overrides": {},
+      "enabled": true
+    }
+  ]
+}
