@@ -33,7 +33,15 @@ START, END = date(2020, 12, 1), date(2026, 12, 3)
 SPLIT = "2024-01-01"
 EXCLUDE = [("2020-02-15", "2020-04-30"), ("2025-03-25", "2025-05-15")]
 FAILED = {"FDXF", "HONA", "Q", "VYLR"}
-UNIVERSE_CSV = ROOT / "data" / "universe_sp500.csv"
+CURRENT_UNIVERSE = ROOT / "data" / "universe" / "current.json"  # refresh_universe.py가 갱신하는 최신 기준
+
+
+def universe_info() -> tuple[Path, str]:
+    """최신 S&P 500 목록 파일과 기준일. 실험 결과에 기준일을 남기기 위해 함께 읽습니다."""
+    import json
+
+    cur = json.loads(CURRENT_UNIVERSE.read_text(encoding="utf-8"))
+    return ROOT / "data" / "universe" / cur["sp500"], cur["기준일"]
 OUT_SIM = ROOT / "reports" / "mix_simulation.csv"
 OUT_SCREEN = ROOT / "reports" / "screener_sp500.csv"
 HORIZONS = (20, 60)
@@ -74,7 +82,8 @@ def atoms_for(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def load_all() -> dict[str, pd.DataFrame]:
-    uni = pd.read_csv(UNIVERSE_CSV, encoding="utf-8-sig", dtype=str)
+    path, _ = universe_info()
+    uni = pd.read_csv(path, encoding="utf-8-sig", dtype=str)
     tickers = [t for t in uni["ticker"].dropna().unique() if t not in FAILED]
     data = {}
     for code in tickers:
@@ -162,6 +171,8 @@ def main() -> None:
     res["통과(엄격: 60일)"] = res["통과(완화: 60일)"] & (res["60일 검증 t"] >= 3.3) & (res["60일 검증 n"] >= 100)
     res = res.sort_values("60일 검증 t", ascending=False)
     OUT_SIM.parent.mkdir(parents=True, exist_ok=True)
+    _, base_date = universe_info()
+    res.insert(0, "유니버스 기준일", base_date)
     res.to_csv(OUT_SIM, index=False, encoding="utf-8-sig")
 
     print(f"\n조합 {len(res)}개 평가 (175개 중 발생 있는 조합)")
@@ -182,7 +193,7 @@ def main() -> None:
             screen_rows.append({"종목": r["ticker"], "날짜": r["date"].date() if hasattr(r["date"], "date") else r["date"], "조합": combo_name})
     if not passing:
         # 검증을 통과한 조합이 없으면 '0개'가 아니라 '판단 불가'로 표시합니다 (표본 부족: 신뢰할 수 있는 결론 없음)
-        status = pd.DataFrame([{"상태": "판단 불가 (표본 부족)", "사유": "검증 기준을 통과한 조합이 없습니다", "종목": "", "날짜": "", "조합": ""}])
+        status = pd.DataFrame([{"유니버스 기준일": base_date, "상태": "판단 불가 (표본 부족)", "사유": "검증 기준을 통과한 조합이 없습니다", "종목": "", "날짜": "", "조합": ""}])
         status.to_csv(OUT_SCREEN, index=False, encoding="utf-8-sig")
         print("\n[스크리닝] 판단 불가 (표본 부족): 검증 기준을 통과한 조합이 없어 종목을 추천하지 않습니다.")
         print(f"\n저장: {OUT_SIM}\n저장: {OUT_SCREEN}")

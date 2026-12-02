@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 import html
+import json
 from datetime import date, datetime
+from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -38,6 +40,7 @@ from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW, confluence
 from src.signals.base import REGISTRY
 from src.watchlist_store import WATCHLIST_PATH, add_ticker, list_tickers, make_ticker, save_edits
 
+ROOT = Path(__file__).resolve().parents[1]
 DISCLAIMER = "본 화면은 기술적 분석 참고 자료이며 투자 권유가 아닙니다. 과거 통계는 미래 수익을 보장하지 않습니다."
 MARKER_COLORS = ["#e4572e", "#17bebb", "#76b041", "#ffc914", "#6a4c93", "#f15bb5", "#00bbf9"]
 MARKET_LABEL = {"US": "미국", "KR": "국내"}
@@ -85,6 +88,16 @@ def load_market_quotes() -> dict:
 def load_analyst(market: str, code: str) -> dict:
     """애널리스트 원본 데이터 (15분 캐시). 현재가와의 결합은 화면에서 합니다."""
     return fetch_analyst_raw(yahoo_symbol(market, code))
+
+
+def _universe_caption() -> str:
+    """지수 구성 종목 기준일을 화면에 표시합니다 (갱신 스크립트가 남긴 current.json을 읽음)."""
+    path = ROOT / "data" / "universe" / "current.json"
+    try:
+        cur = json.loads(path.read_text(encoding="utf-8"))
+        return f"[유니버스 기준: S&P 500 {cur['sp500_종목수']}개 · 나스닥 100 {cur['ndx100_종목수']}개 · {cur['기준일']} 갱신]"
+    except (OSError, ValueError, KeyError):
+        return "[유니버스 기준: 갱신 기록 없음]"
 
 
 def _news_index_symbol(market: str) -> str:
@@ -637,7 +650,7 @@ def main() -> None:
     st.set_page_config(page_title="매수 시그널 뷰어", layout="wide", initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
     render_header()
-    st.caption(DISCLAIMER)
+    st.caption(DISCLAIMER + " " + _universe_caption())
     render_market_bar()
     st.divider()
     render_chart()
