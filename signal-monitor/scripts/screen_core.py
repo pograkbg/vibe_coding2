@@ -42,8 +42,26 @@ def describe(df: pd.DataFrame) -> dict:
     return {
         "RSI(14)": round(float(rsi.iloc[-1]), 1),
         "볼린저 위치(%B)": round(float(pct_b.iloc[-1]) * 100, 1),
-        "MACD 상태": "시그널선 위" if macd.iloc[-1] > sig.iloc[-1] else "시그널선 아래",
+        "MACD 상태": macd_state(macd, sig),
     }
+
+
+def macd_state(macd: pd.Series, sig: pd.Series) -> str:
+    """MACD 상태를 구체적으로 표시: 돌파(오늘) / 위·아래 + 상승·약화·하락·회복 + 0선 위치."""
+    hist = macd - sig
+    m, s = float(macd.iloc[-1]), float(sig.iloc[-1])
+    pm, ps = float(macd.iloc[-2]), float(sig.iloc[-2])
+    h_now, h_prev = float(hist.iloc[-1]), float(hist.iloc[-2])
+    zero = "0선 위" if m > 0 else "0선 아래"
+    if pm <= ps and m > s:
+        return f"시그널선 상향 돌파 (오늘) · {zero}"
+    if pm >= ps and m < s:
+        return f"시그널선 하향 돌파 (오늘) · {zero}"
+    if m > s:
+        trend = "상승 중" if h_now > h_prev else "위에서 약화 중"
+        return f"시그널선 위 · {trend} · {zero}"
+    trend = "하락 중" if h_now < h_prev else "아래에서 회복 중"
+    return f"시그널선 아래 · {trend} · {zero}"
 
 
 def main() -> None:
