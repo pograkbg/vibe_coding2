@@ -18,11 +18,14 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.analyst import fetch_analyst_raw, normalize_analyst, yahoo_symbol
 from src.backtest_stats import stats_table
 from src.collectors import fetch_ohlcv
 from src.collectors.base import DataError
 from src.config import CONFIG_DIR, ConfigError, Ticker, load_signal_settings, load_watchlist
+from src.market_overview import build_overview, fetch_index_closes, fetch_overview, format_value
 from src.pipeline import analyze_ticker
+from src.scoring import analyst_part, composite, index_symbol, market_part, technical_part
 from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW, confluence
 from src.signals.base import REGISTRY
 from src.watchlist_store import WATCHLIST_PATH, add_ticker, list_tickers, make_ticker, save_edits
@@ -52,6 +55,94 @@ def load_tickers() -> list[dict]:
         {"ticker": t.ticker, "market": t.market, "name": t.name, "target_price": t.target_price, "overrides": t.overrides}
         for t in load_watchlist(WATCHLIST_PATH)
     ]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_market_quotes() -> dict:
+    """상단 시장 지표 시세 (5분 캐시). 항목별 실패는 None으로 들어옵니다."""
+    return fetch_overview()
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_analyst(market: str, code: str) -> dict:
+    """애널리스트 원본 데이터 (15분 캐시). 현재가와의 결합은 화면에서 합니다."""
+    return fetch_analyst_raw(yahoo_symbol(market, code))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_index(market: str) -> pd.Series | None:
+    return fetch_index_closes(index_symbol(market))
+
+
+def render_market_bar() -> None:
+    """상단 시장 개요: 유가, 금리, 환율, 주요 선물."""
+    overview = build_overview(load_market_quotes())
+    st.subheader("시장 개요")
+    cols = st.columns(len(overview))
+    for col, (group, rows) in zip(cols, overview.items()):
+        with col:
+            st.markdown(f"**{group}**")
+            for row in rows:
+                delta = f"{row['change_pct']:+.2f}%" if row["change_pct"] is not None else None
+                st.metric(row["label"], format_value(row["value"], row["kind"]), delta=delta)
+    st.caption("Yahoo Finance 기준이며 지연될 수 있습니다. 참고용입니다.")
+
+
+def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
+    """우측 패널: 종합평가 점수, 기술적 요약, 애널리스트, 점수 산출 내역."""
+    # 점수는 선택한 시그널과 무관하게 설정된 전체 시그널 기준으로 계산합니다 (매도 포함, 보유 여부와 무관하게 계산)
+    full = analyze_ticker(ticker, df, settings, window=1, sell_scope="all")
+    price = float(df["close"].iloc[-1])
+
+    raw = load_analyst(ticker.market, ticker.ticker)
+    analyst = normalize_analyst(raw.get("targets"), raw.get("recs"), price)
+    tech = technical_part(df, full.snapshot)
+    ana = analyst_part(analyst)
+    mkt = market_part(load_index(ticker.market))
+    result = composite((tech[0], tech[1]), (ana[0], ana[1]), (mkt[0], mkt[1]))
+
+    st.subheader("종합평가 (참고 점수)")
+    st.metric("점수 (-100 ~ +100)", f"{result['score']:+.1f}", result["label"])
+    if result["excluded"]:
+        st.caption(f"데이터가 없어 제외된 항목: {', '.join(result['excluded'])} (가중치 재배분)")
+
+    st.markdown("**기술적 요약**")
+    s = tech[2]
+    close_txt = f"{s['close']:,.2f}" if s["close"] is not None else "-"
+    rsi_txt = f"{s['rsi']:.1f}" if s["rsi"] is not None else "-"
+    lines = [
+        f"- 매수 패밀리 {s['buy_families']}개 / 시그널 {s['buy_signals']}개",
+        f"- 매도 패밀리 {s['sell_families']}개 / 시그널 {s['sell_signals']}개",
+        f"- 종가 {close_txt}, RSI(14) {rsi_txt}",
+    ]
+    st.write("\n".join(lines))
+
+    st.markdown("**애널리스트 (Yahoo Finance)**")
+    if analyst is None:
+        st.write("데이터 없음 (국내 종목 또는 Yahoo에 등록된 의견이 없습니다)")
+    else:
+        m = analyst
+        a1, a2 = st.columns(2)
+        a1.metric("평균 목표가", f"{m['target_mean']:,.2f}" if m["target_mean"] else "-")
+        a2.metric("상승 여력", f"{m['upside_pct']:+.1f}%" if m["upside_pct"] is not None else "-")
+        if m["counts"]:
+            c = m["counts"]
+            st.write(
+                f"의견 {m['total']}개: 강매수 {c['strongBuy']} · 매수 {c['buy']} · 보유 {c['hold']} · "
+                f"매도 {c['sell']} · 강매도 {c['strongSell']}"
+            )
+        if m["target_high"] and m["target_low"]:
+            st.write(f"목표가 범위: {m['target_low']:,.2f} ~ {m['target_high']:,.2f}")
+
+    st.markdown("**점수 산출 내역**")
+    for block in result["breakdown"]:
+        score_txt = "데이터 없음 (제외)" if block["점수"] is None else f"{block['점수']:+.1f}점 · 가중치 {block['가중치']:.0%}"
+        with st.expander(f"{block['항목']}: {score_txt}"):
+            if block["세부"]:
+                st.dataframe(pd.DataFrame(block["세부"]), hide_index=True, use_container_width=True)
+            else:
+                st.write("세부 항목이 없습니다.")
+    st.caption("가중치와 배점은 임의로 정한 값입니다. 검증 전까지 참고용으로만 보세요.")
 
 
 def _slice(df: pd.DataFrame, days: int | None) -> pd.DataFrame:
@@ -297,8 +388,12 @@ def render_chart() -> None:
     c3.metric("중복 (패밀리 / 시그널)", f"{res.snapshot['family_count']} / {res.snapshot['matched_count']}")
     c4.metric("데이터 상태", "지연" if res.stale else "정상")
 
-    fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
-    st.plotly_chart(fig, use_container_width=True)
+    chart_col, side_col = st.columns([3, 2])
+    with chart_col:
+        fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
+        st.plotly_chart(fig, use_container_width=True)
+    with side_col:
+        render_side_panel(ticker, df, load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY))
 
     view_df = _slice(df, display_days)
     st.subheader(f"시그널 발생 이력 (표시 기간: {display_label})")
@@ -346,6 +441,7 @@ def main() -> None:
     st.set_page_config(page_title="매수 시그널 뷰어", layout="wide")
     st.title("매수 시그널 뷰어")
     st.caption(DISCLAIMER)
+    render_market_bar()
 
     tab_chart, tab_manage = st.tabs(["차트", "관심종목 관리"])
     with tab_manage:
