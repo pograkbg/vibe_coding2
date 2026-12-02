@@ -29,6 +29,15 @@ from src.config import (
     load_signal_settings,
     load_watchlist,
 )
+from src.email_report import (
+    EmailError,
+    build_html,
+    build_subject,
+    build_text,
+    send_email,
+    should_send,
+    write_preview,
+)
 from src.pipeline import TickerResult, analyze_ticker
 from src.settings_loader import get_profile, load_profiles, load_settings
 from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW
@@ -57,6 +66,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--lookback-years", type=int, default=4, help="사후 통계용 과거 데이터 기간")
     p.add_argument("--sleep", type=float, default=None, help="종목 간 호출 간격(초). 생략 시 settings.json 값")
     p.add_argument("--no-cache", action="store_true", help="캐시를 무시하고 다시 수집")
+    p.add_argument("--preview", action="store_true", help="HTML 리포트를 reports/preview.html로 저장 (발송 안 함)")
+    p.add_argument("--email", action="store_true", help="HTML 리포트를 Gmail로 발송 (.env 설정 필요)")
     p.add_argument("--debug", action="store_true")
     args = p.parse_args(argv)
     if args.window is not None and not MIN_WINDOW <= args.window <= MAX_WINDOW:
@@ -288,7 +299,43 @@ def main(argv: list[str] | None = None) -> int:
     if results:
         snap_path, stats_path = write_reports(results, date.today())
         print(f"\n저장: {snap_path}\n저장: {stats_path}")
+
+    if args.preview or args.email:
+        status = _deliver_email(args, results, failures)
+        if status != 0:
+            return status
     return 0 if results else 2
+
+
+def _deliver_email(args: argparse.Namespace, results: list[TickerResult], failures: list[tuple[str, str]]) -> int:
+    """HTML 리포트 생성 후 미리보기 저장 또는 발송 (PRD v2 FR-5)."""
+    app = load_settings(args.config_dir / "settings.json")
+    run_date = date.today()
+    profile_name = results[0].profile if results else app.horizon_profile
+    html_body = build_html(
+        results,
+        failures,
+        run_date,
+        profile_name,
+        generated_at=f"{datetime.now():%Y-%m-%d %H:%M}",
+    )
+
+    if args.preview:
+        path = write_preview(html_body)
+        print(f"미리보기 저장: {path}")
+
+    if args.email:
+        if not should_send(results, app.report_send_policy):
+            print(f"발송 정책({app.report_send_policy})에 따라 메일을 보내지 않습니다.")
+            return 0
+        try:
+            send_email(build_subject(results, run_date), html_body, build_text(results, run_date))
+        except EmailError as exc:
+            logger.error("%s", exc)
+            print(f"메일 발송 실패: {exc}")
+            return 3
+        print("메일 발송 완료")
+    return 0
 
 
 if __name__ == "__main__":
