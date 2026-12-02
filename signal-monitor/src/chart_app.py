@@ -229,18 +229,42 @@ def _pick_ticker(name: str) -> None:
     st.session_state["ticker_choice"] = name
 
 
-def render_watchlist_buttons(names: list[str], current: str) -> None:
-    """차트 왼쪽의 관심종목 목록. 클릭하면 바로 해당 종목 차트로 바뀝니다."""
+MARKET_SWITCH_CODE = {"국내": "KR", "국외": "US"}
+
+
+def _switch_market(items: list[tuple[str, str]]) -> None:
+    """국내/국외 스위치를 바꾸면 해당 시장의 첫 종목으로 차트를 전환합니다."""
+    code = MARKET_SWITCH_CODE[st.session_state["watch_market"]]
+    firsts = [label for label, market in items if market == code]
+    if firsts:
+        st.session_state["ticker_choice"] = firsts[0]
+
+
+def render_watchlist_buttons(items: list[tuple[str, str]], current: str, current_market: str) -> None:
+    """차트 왼쪽의 관심종목 목록. 국내/국외 스위치로 나누고, 클릭하면 해당 종목 차트로 바뀝니다."""
     with st.container(height=FRAME_HEIGHT, border=True):
         st.markdown("**관심종목**")
-        for name in names:
+        market_label = st.radio(
+            "시장",
+            list(MARKET_SWITCH_CODE),
+            index=0 if current_market == "KR" else 1,
+            horizontal=True,
+            key="watch_market",
+            label_visibility="collapsed",
+            on_change=_switch_market,
+            args=(items,),
+        )
+        code = MARKET_SWITCH_CODE[market_label]
+        for label, market in items:
+            if market != code:
+                continue
             st.button(
-                name,
-                key=f"pick_{name}",
-                type="primary" if name == current else "secondary",
+                label,
+                key=f"pick_{label}",
+                type="primary" if label == current else "secondary",
                 use_container_width=True,
                 on_click=_pick_ticker,
-                args=(name,),
+                args=(label,),
             )
 
 
@@ -492,7 +516,8 @@ def render_chart() -> None:
     # 차트와 우측 패널을 고정 높이 프레임으로 나눠 한 화면에서 함께 봅니다. 각 프레임 안에서만 스크롤됩니다.
     list_col, chart_col, side_col = st.columns([1.3, 3, 2])
     with list_col:
-        render_watchlist_buttons(list(labels), choice)
+        items = [(label, t["market"]) for label, t in labels.items()]
+        render_watchlist_buttons(items, choice, labels[choice]["market"])
     with chart_col:
         with st.container(height=FRAME_HEIGHT, border=True):
             fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
