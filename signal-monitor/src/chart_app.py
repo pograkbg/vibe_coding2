@@ -32,7 +32,7 @@ from src.market_overview import (
     group_table_html,
 )
 from src.news import fetch_news, format_ago, translate_titles
-from src.stock_search import fetch_kr_listing, search_kr
+from src.stock_search import fetch_kr_listing, fetch_us_listing, search_kr, search_us
 from src.pipeline import analyze_ticker
 from src.scoring import analyst_part, composite, index_symbol, market_part, technical_part
 from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW, confluence
@@ -164,6 +164,12 @@ def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
 def load_kr_listing() -> pd.DataFrame:
     """국내 상장법인 목록 (하루 캐시)."""
     return fetch_kr_listing()
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_us_listing() -> pd.DataFrame:
+    """미국 상장 종목 목록 (하루 캐시)."""
+    return fetch_us_listing()
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -367,18 +373,22 @@ def render_manage() -> None:
     query = c2.text_input("종목명 또는 코드", placeholder="예: 제주반도체, 005930, AAPL", key="add_query")
 
     code, name = "", ""
-    if market == "KR":
-        if query.strip():
+    if query.strip():
+        if market == "KR":
             hits = search_kr(query, load_kr_listing())
-            if not hits:
-                st.info("검색 결과가 없습니다. 이름을 줄여서 다시 입력해 보세요.")
-            else:
-                labels = [f"{h['name']} ({h['code']}) · {h['market']}" for h in hits]
-                picked = st.selectbox("검색 결과에서 고르세요", labels, key="add_pick")
-                hit = hits[labels.index(picked)]
-                code, name = hit["code"], hit["name"]
-    else:
-        code = query.strip().upper()
+            label_of = lambda h: f"{h['name']} ({h['code']}) · {h['market']}"  # noqa: E731
+        else:
+            hits = search_us(query, load_us_listing())
+            label_of = lambda h: f"{h['name']} ({h['code']}) · {h['market']}{' · ETF' if h.get('etf') else ''}"  # noqa: E731
+        if not hits:
+            st.info("검색 결과가 없습니다. 이름을 줄이거나 티커(예: NVDA)로 다시 입력해 보세요.")
+        else:
+            labels = [label_of(h) for h in hits]
+            picked = st.selectbox("검색 결과에서 고르세요", labels, key=f"add_pick_{market}")
+            hit = hits[labels.index(picked)]
+            code, name = hit["code"], hit["name"]
+            if market == "US":
+                name = name.split(" / ")[-1] if " / " in name else name
 
     c3, c4 = st.columns(2)
     display_name = c3.text_input("표시 이름", value=name, key=f"add_name_{code}")
@@ -469,13 +479,17 @@ def render_chart() -> None:
 
     labels = {f"{t['name']} ({t['ticker']})": t for t in tickers}
     period_labels = list(PERIODS)
-    with st.sidebar:
-        st.header("차트 설정")
-        choice = st.selectbox("종목", list(labels), key="ticker_choice")
-        display_label = st.selectbox("차트 표시 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
-        stats_label = st.selectbox("통계 기간", period_labels, index=period_labels.index(DEFAULT_STATS))
-        window = st.slider("중복 판정 기간 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
-        mode = st.radio("중복 집계 기준", ["패밀리", "시그널"], horizontal=True)
+    # 종목은 관심종목 버튼(왼쪽)으로 고릅니다. 세션 값이 없거나 사라졌으면 첫 종목으로 시작합니다.
+    if st.session_state.get("ticker_choice") not in labels:
+        st.session_state["ticker_choice"] = next(iter(labels))
+    choice = st.session_state["ticker_choice"]
+
+    # 상단 툴바: 차트 표시 기간, 통계 기간, 중복 판정 설정
+    tb1, tb2, tb3, tb4 = st.columns([1.2, 1.2, 1.6, 2.2])
+    display_label = tb1.selectbox("차트 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
+    stats_label = tb2.selectbox("통계 기간", period_labels, index=period_labels.index(DEFAULT_STATS))
+    window = tb3.slider("중복 판정 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
+    mode = tb4.radio("중복 집계 기준", ["패밀리", "시그널"], horizontal=True)
 
     display_days = PERIODS[display_label]
     stats_days = PERIODS[stats_label]
