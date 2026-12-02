@@ -27,7 +27,6 @@ from src.config import CONFIG_DIR, ConfigError, Ticker, load_signal_settings, lo
 from src.market_overview import (
     INDICATORS,
     build_overview,
-    fetch_index_closes,
     fetch_overview,
     group_table_html,
     quote_from_closes,
@@ -35,7 +34,7 @@ from src.market_overview import (
 from src.news import fetch_news, format_ago, translate_titles
 from src.stock_search import fetch_kr_listing, fetch_us_listing, search_kr, search_us
 from src.pipeline import analyze_ticker
-from src.scoring import analyst_part, composite, index_symbol, market_part, technical_part
+from src.signals.price import rsi
 from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW, confluence
 from src.signals.base import REGISTRY
 from src.watchlist_store import WATCHLIST_PATH, add_ticker, list_tickers, make_ticker, save_edits
@@ -89,9 +88,9 @@ def load_analyst(market: str, code: str) -> dict:
     return fetch_analyst_raw(yahoo_symbol(market, code))
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def load_index(market: str) -> pd.Series | None:
-    return fetch_index_closes(index_symbol(market))
+def _news_index_symbol(market: str) -> str:
+    """뉴스에 함께 보여 줄 시장 지수: 국내는 코스피, 미국은 S&P500 ETF."""
+    return "^KS11" if market == "KR" else "SPY"
 
 
 def render_market_bar() -> None:
@@ -112,35 +111,46 @@ def render_market_bar() -> None:
 
 
 def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
-    """우측 패널: 종합평가 점수, 기술적 요약, 애널리스트, 점수 산출 내역."""
-    # 점수는 선택한 시그널과 무관하게 설정된 전체 시그널 기준으로 계산합니다 (매도 포함, 보유 여부와 무관하게 계산)
+    """우측 패널 (시그널 통계): 현재 상태 요약, 시그널별 과거 통계, 애널리스트 참고 정보.
+
+    종합 점수는 쓰지 않습니다 (가중치의 예측력이 검증되지 않았습니다).
+    """
+    # 통계는 설정된 전체 시그널 기준 (매도 포함, 보유 여부와 무관하게 계산)
     full = analyze_ticker(ticker, df, settings, window=1, sell_scope="all")
     price = float(df["close"].iloc[-1])
 
+    st.markdown("**현재 상태**")
+    snap = full.snapshot
+    last_rsi = rsi(df["close"].astype(float), 14).dropna()
+    rsi_txt = f"{last_rsi.iloc[-1]:.1f}" if len(last_rsi) else "-"
+    st.write(
+        f"- 오늘 발생한 매수 시그널: {snap['matched_count']}개 (패밀리 {snap['family_count']}개)\n"
+        f"- 오늘 발생한 매도 시그널: {snap['sell_matched_count']}개 (패밀리 {snap['sell_family_count']}개)\n"
+        f"- 종가 {price:,.2f}, RSI(14) {rsi_txt}"
+    )
+
+    st.markdown("**시그널별 과거 통계**")
+    horizon = full.horizons[-1]
+    stats = full.stats[full.stats["horizon_days"] == horizon].copy()
+    stats = stats[stats["n"] > 0]
+    if stats.empty:
+        st.write("과거 발생 이력이 없습니다.")
+    else:
+        stats["시그널"] = stats["signal_id"].map(lambda sid: REGISTRY[sid].name)
+        stats["방향"] = stats["direction"].map({"buy": "매수", "sell": "매도 (회피)"})
+        stats["홀드아웃"] = stats["holdout_ok"].map({True: "통과", False: "미통과"})
+        view = stats[["시그널", "방향", "n", "win_rate_pct", "excess_pct", "홀드아웃", "small_sample"]].rename(
+            columns={"n": "발생", "win_rate_pct": "승률(%)", "excess_pct": "초과(%p)", "small_sample": "표본 부족"}
+        )
+        st.dataframe(view.round(2), hide_index=True, use_container_width=True)
+    st.caption(
+        f"{horizon}거래일 뒤 기준. 초과는 같은 날짜 기준선 대비이며, 매도는 회피 수익률입니다. "
+        "표본 부족(30건 미만)과 미통과는 참고만 하세요. 과거 통계는 미래 수익을 보장하지 않습니다."
+    )
+
+    st.markdown("**애널리스트 (Yahoo Finance, 참고)**")
     raw = load_analyst(ticker.market, ticker.ticker)
     analyst = normalize_analyst(raw.get("targets"), raw.get("recs"), price)
-    tech = technical_part(df, full.snapshot)
-    ana = analyst_part(analyst)
-    mkt = market_part(load_index(ticker.market))
-    result = composite((tech[0], tech[1]), (ana[0], ana[1]), (mkt[0], mkt[1]))
-
-    st.subheader("종합평가 (참고 점수)")
-    st.metric("점수 (-100 ~ +100)", f"{result['score']:+.1f}", result["label"])
-    if result["excluded"]:
-        st.caption(f"데이터가 없어 제외된 항목: {', '.join(result['excluded'])} (가중치 재배분)")
-
-    st.markdown("**기술적 요약**")
-    s = tech[2]
-    close_txt = f"{s['close']:,.2f}" if s["close"] is not None else "-"
-    rsi_txt = f"{s['rsi']:.1f}" if s["rsi"] is not None else "-"
-    lines = [
-        f"- 매수 패밀리 {s['buy_families']}개 / 시그널 {s['buy_signals']}개",
-        f"- 매도 패밀리 {s['sell_families']}개 / 시그널 {s['sell_signals']}개",
-        f"- 종가 {close_txt}, RSI(14) {rsi_txt}",
-    ]
-    st.write("\n".join(lines))
-
-    st.markdown("**애널리스트 (Yahoo Finance)**")
     if analyst is None:
         st.write("데이터 없음 (국내 종목 또는 Yahoo에 등록된 의견이 없습니다)")
     else:
@@ -156,16 +166,7 @@ def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
             )
         if m["target_high"] and m["target_low"]:
             st.write(f"목표가 범위: {m['target_low']:,.2f} ~ {m['target_high']:,.2f}")
-
-    st.markdown("**점수 산출 내역**")
-    for block in result["breakdown"]:
-        score_txt = "데이터 없음 (제외)" if block["점수"] is None else f"{block['점수']:+.1f}점 · 가중치 {block['가중치']:.0%}"
-        with st.expander(f"{block['항목']}: {score_txt}"):
-            if block["세부"]:
-                st.dataframe(pd.DataFrame(block["세부"]), hide_index=True, use_container_width=True)
-            else:
-                st.write("세부 항목이 없습니다.")
-    st.caption("가중치와 배점은 임의로 정한 값입니다. 검증 전까지 참고용으로만 보세요.")
+    st.caption("애널리스트 의견은 예측력이 검증되지 않아 점수에 반영하지 않습니다.")
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -199,7 +200,7 @@ def _safe_link(url: str | None) -> str:
 
 def render_news(ticker: Ticker) -> None:
     """주요 뉴스: 카드형 그리드. 제목을 누르면 원문으로 이동합니다."""
-    symbols = (yahoo_symbol(ticker.market, ticker.ticker), index_symbol(ticker.market))
+    symbols = (yahoo_symbol(ticker.market, ticker.ticker), _news_index_symbol(ticker.market))
     items = load_news(symbols)
     with st.container(height=340, border=True):
         st.markdown("**주요 뉴스** · Yahoo Finance 기준")
@@ -570,7 +571,7 @@ def render_chart() -> None:
         unsafe_allow_html=True,
     )
 
-    # 3열 구성: 왼쪽 관심종목, 가운데 차트, 오른쪽 분석 탭 (종합평가 · 뉴스)
+    # 3열 구성: 왼쪽 관심종목, 가운데 차트, 오른쪽 분석 탭 (시그널 통계 · 뉴스)
     list_col, chart_col, side_col = st.columns([1.1, 3.2, 1.9])
     with list_col:
         items = [(label, watch_group(t["market"], t.get("asset_type", "stock"))) for label, t in labels.items()]
@@ -580,7 +581,7 @@ def render_chart() -> None:
         fig.update_layout(height=CHART_HEIGHT, margin=dict(l=10, r=10, t=30, b=10))
         st.plotly_chart(fig, use_container_width=True)
     with side_col:
-        tab_score, tab_news = st.tabs(["종합평가", "뉴스"])
+        tab_score, tab_news = st.tabs(["시그널 통계", "뉴스"])
         with tab_score:
             render_side_panel(ticker, df, load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY))
         with tab_news:
