@@ -16,3 +16,6 @@ signal-monitor/reports/
 # OS
 Thumbs.db
 desktop.ini
+
+# Analyst snapshots (daily accumulation)
+signal-monitor/data/analyst_snapshots.csv
