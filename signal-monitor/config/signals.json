@@ -4,32 +4,50 @@
     "RSI_REBOUND": {
       "enabled": true,
       "family": "momentum",
-      "params": { "period": 14, "threshold": 30 }
+      "params": {
+        "period": 14,
+        "threshold": 30
+      }
     },
     "MACD_BULL_CROSS": {
       "enabled": true,
       "family": "momentum",
-      "params": { "fast": 12, "slow": 26, "signal": 9 }
+      "params": {
+        "fast": 12,
+        "slow": 26,
+        "signal": 9
+      }
     },
     "MA_GOLDEN_CROSS": {
       "enabled": true,
       "family": "trend",
-      "params": { "short": 20, "long": 60 }
+      "params": {
+        "short": 20,
+        "long": 60
+      }
     },
     "MA_PULLBACK_SUPPORT": {
       "enabled": true,
       "family": "trend",
-      "params": { "window": 20, "band": 0.01 }
+      "params": {
+        "window": 20,
+        "band": 0.01
+      }
     },
     "BREAKOUT_20D": {
       "enabled": true,
       "family": "trend",
-      "params": { "window": 20 }
+      "params": {
+        "window": 20
+      }
     },
     "VOLUME_SPIKE": {
       "enabled": true,
       "family": "volume",
-      "params": { "window": 20, "multiple": 2.0 }
+      "params": {
+        "window": 20,
+        "multiple": 2.0
+      }
     },
     "TARGET_PRICE_HIT": {
       "enabled": true,
@@ -39,32 +57,59 @@
     "COMBO_RSI_MACD": {
       "enabled": false,
       "family": "momentum",
-      "params": { "rsi_period": 14, "rsi_threshold": 35, "lookback": 5, "macd_fast": 12, "macd_slow": 26, "macd_signal": 9 }
+      "params": {
+        "rsi_period": 14,
+        "rsi_threshold": 35,
+        "lookback": 5,
+        "macd_fast": 12,
+        "macd_slow": 26,
+        "macd_signal": 9
+      }
     },
     "SELL_STOP_LOSS": {
       "enabled": true,
       "family": "risk",
-      "params": { "stop_pct": 0.08 }
+      "params": {
+        "stop_pct": 0.08
+      }
     },
     "SELL_TRAILING_STOP": {
       "enabled": true,
       "family": "risk",
-      "params": { "window": 20, "atr_period": 14, "atr_mult": 2.0 }
+      "params": {
+        "window": 20,
+        "atr_period": 14,
+        "atr_mult": 2.0
+      }
     },
     "SELL_MA_BREAKDOWN": {
       "enabled": true,
       "family": "trend",
-      "params": { "window": 20 }
+      "params": {
+        "window": 20
+      }
     },
     "SELL_MACD_BEAR_CROSS": {
       "enabled": true,
       "family": "momentum",
-      "params": { "fast": 12, "slow": 26, "signal": 9 }
+      "params": {
+        "fast": 12,
+        "slow": 26,
+        "signal": 9
+      }
     },
     "SELL_TARGET_REACHED": {
       "enabled": true,
       "family": "valuation",
       "params": {}
+    },
+    "NEAR_52W_HIGH": {
+      "enabled": false,
+      "family": "momentum",
+      "params": {
+        "window": 252,
+        "pct": 0.95
+      }
     }
   }
 }
