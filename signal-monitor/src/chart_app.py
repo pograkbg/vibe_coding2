@@ -141,6 +141,23 @@ def render_market_bar() -> None:
     )
 
 
+# 시그널별 기준(매수 범위) 설명: 화면 표시용 문장
+CRITERIA = {
+    "RSI_REBOUND": "RSI 30 아래에서 30 위로 복귀",
+    "MACD_BULL_CROSS": "MACD가 시그널선을 위로 돌파",
+    "MA_GOLDEN_CROSS": "20일선이 60일선을 위로 돌파",
+    "MA_PULLBACK_SUPPORT": "20일선 ±1% 지지 후 종가가 20일선 위",
+    "BREAKOUT_20D": "직전 20일 고가 돌파",
+    "VOLUME_SPIKE": "거래량 20일 평균의 2배 이상 + 상승 마감",
+    "TARGET_PRICE_HIT": "설정한 목표 매수가 이하",
+    "SELL_STOP_LOSS": "진입가 대비 -8% 이하 (손절)",
+    "SELL_TRAILING_STOP": "최근 고점 대비 ATR 2배 이상 하락",
+    "SELL_MA_BREAKDOWN": "20일선 아래 2봉 연속 마감",
+    "SELL_MACD_BEAR_CROSS": "MACD가 시그널선을 아래로 돌파",
+    "SELL_TARGET_REACHED": "설정한 목표 청산가 이상",
+}
+
+
 def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
     """우측 패널 (시그널 통계): 현재 상태 요약, 시그널별 과거 통계, 애널리스트 참고 정보.
 
@@ -150,30 +167,7 @@ def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
     full = analyze_ticker(ticker, df, settings, window=1, sell_scope="all")
     price = float(df["close"].iloc[-1])
 
-    snap = full.snapshot
-    last_rsi = rsi(df["close"].astype(float), 14).dropna()
-    rsi_txt = f"{last_rsi.iloc[-1]:.1f}" if len(last_rsi) else "-"
-    st.write(f"오늘 매수 {snap['matched_count']}개 · 매도 {snap['sell_matched_count']}개 · RSI(14) {rsi_txt}")
-
-    st.markdown("**시그널별 과거 통계**")
-    horizon = full.horizons[-1]
-    stats = full.stats[full.stats["horizon_days"] == horizon].copy()
-    stats = stats[stats["n"] > 0]
-    if stats.empty:
-        st.write("과거 발생 이력이 없습니다.")
-    else:
-        stats["시그널"] = stats["signal_id"].map(lambda sid: REGISTRY[sid].name)
-        stats["방향"] = stats["direction"].map({"buy": "매수", "sell": "매도 (회피)"})
-        stats["홀드아웃"] = stats["holdout_ok"].map({True: "통과", False: "미통과"})
-        view = stats[["시그널", "방향", "n", "win_rate_pct", "excess_pct", "홀드아웃", "small_sample"]].rename(
-            columns={"n": "발생", "win_rate_pct": "승률(%)", "excess_pct": "초과(%p)", "small_sample": "표본 부족"}
-        )
-        st.dataframe(view.round(2), hide_index=True, use_container_width=True)
-    st.caption(
-        f"{horizon}거래일 뒤 기준. 초과는 같은 날짜 기준선 대비이며, 매도는 회피 수익률입니다. "
-        "표본 부족(30건 미만)과 미통과는 참고만 하세요. 과거 통계는 미래 수익을 보장하지 않습니다."
-    )
-
+    # 1) 애널리스트 (참고) — 맨 위
     st.markdown("**애널리스트 (Yahoo Finance, 참고)**")
     raw = load_analyst(ticker.market, ticker.ticker)
     analyst = normalize_analyst(raw.get("targets"), raw.get("recs"), price)
@@ -192,7 +186,32 @@ def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
             )
         if m["target_high"] and m["target_low"]:
             st.write(f"목표가 범위: {m['target_low']:,.2f} ~ {m['target_high']:,.2f}")
-    st.caption("애널리스트 의견은 예측력이 검증되지 않아 점수에 반영하지 않습니다.")
+
+    # 2) 시그널별 과거 통계 + 현재 근거 (시그널 · 방향 · 승률 · 현재 수치 · 기준)
+    st.markdown("**시그널별 과거 통계와 현재 근거**")
+    horizon = full.horizons[-1]
+    stats = full.stats[full.stats["horizon_days"] == horizon].copy()
+    stats = stats[stats["n"] > 0]
+    if stats.empty:
+        st.write("과거 발생 이력이 없습니다.")
+    else:
+        rows = []
+        for _, r in stats.iterrows():
+            sid = r["signal_id"]
+            res_sig = full.signal_results.get(sid)
+            current = str(res_sig["note"].iloc[-1]) if res_sig is not None and len(res_sig) else "-"
+            rows.append({
+                "시그널": REGISTRY[sid].name,
+                "방향": "매수" if r["direction"] == "buy" else "매도",
+                "승률(%)": round(float(r["win_rate_pct"]), 1),
+                "현재 수치": current or "-",
+                "기준(매수 범위)": CRITERIA.get(sid, "-"),
+            })
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    st.caption(
+        f"승률은 {horizon}거래일 뒤 상승 비율입니다. 승률이 50%를 넘어도 시장 평균보다 나은 것은 아닙니다. "
+        "과거 통계는 미래 수익을 보장하지 않습니다."
+    )
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
