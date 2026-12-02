@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import html
 from datetime import date, datetime
 
 import pandas as pd
@@ -23,7 +24,16 @@ from src.backtest_stats import stats_table
 from src.collectors import fetch_ohlcv
 from src.collectors.base import DataError
 from src.config import CONFIG_DIR, ConfigError, Ticker, load_signal_settings, load_watchlist
-from src.market_overview import INDICATORS, build_overview, fetch_index_closes, fetch_overview, format_value
+from src.market_overview import (
+    DIRECTION_STYLE,
+    INDICATORS,
+    build_overview,
+    direction,
+    fetch_index_closes,
+    fetch_overview,
+    format_value,
+)
+from src.news import fetch_news, format_ago
 from src.pipeline import analyze_ticker
 from src.scoring import analyst_part, composite, index_symbol, market_part, technical_part
 from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW, confluence
@@ -77,6 +87,17 @@ def load_index(market: str) -> pd.Series | None:
     return fetch_index_closes(index_symbol(market))
 
 
+def _indicator_html(row: dict) -> str:
+    """시장 지표 한 항목: 이름, 값, 방향(▲ 상승 / ─ 보합 / ▼ 하락)과 등락률."""
+    value = html.escape(format_value(row["value"], row["kind"]))
+    d = direction(row["change_pct"])
+    arrow, word, color = DIRECTION_STYLE[d]
+    tag = ""
+    if d != "none":
+        tag = f" <span style='color:{color};font-weight:600'>{arrow} {word} {row['change_pct']:+.2f}%</span>"
+    return f"{html.escape(row['label'])} <b>{value}</b>{tag}"
+
+
 def render_market_bar() -> None:
     """상단 시장 개요 (얇은 띠): 기준 시점과 조회 시각을 함께 표시합니다."""
     cached = load_market_quotes()
@@ -92,11 +113,9 @@ def render_market_bar() -> None:
         with col:
             items = []
             for row in rows:
-                value = format_value(row["value"], row["kind"])
-                chg = f" {row['change_pct']:+.2f}%" if row["change_pct"] is not None else ""
-                items.append(f"{row['label']} {value}{chg}")
+                items.append(_indicator_html(row))
             # 그룹당 두 줄(제목, 항목 목록)로 줄여 한 화면에 차트가 들어가도록 합니다
-            st.markdown(f"**{group}**  \n" + " · ".join(items))
+            st.markdown(f"**{group}**  \n" + " &nbsp;·&nbsp; ".join(items), unsafe_allow_html=True)
 
 
 def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
@@ -154,6 +173,75 @@ def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
             else:
                 st.write("세부 항목이 없습니다.")
     st.caption("가중치와 배점은 임의로 정한 값입니다. 검증 전까지 참고용으로만 보세요.")
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_news(symbols: tuple[str, ...]) -> list[dict]:
+    """종목 뉴스와 시장 지수 뉴스 (10분 캐시)."""
+    return fetch_news(list(symbols))
+
+
+def _safe_link(url: str | None) -> str:
+    """http(s) 링크만 허용합니다. 그 밖의 주소는 링크를 걸지 않습니다."""
+    return html.escape(url) if url and url.startswith(("http://", "https://")) else ""
+
+
+def render_news(ticker: Ticker) -> None:
+    """주요 뉴스: 카드형 그리드. 제목을 누르면 원문으로 이동합니다."""
+    symbols = (yahoo_symbol(ticker.market, ticker.ticker), index_symbol(ticker.market))
+    items = load_news(symbols)
+    with st.container(height=340, border=True):
+        st.markdown("**주요 뉴스** · Yahoo Finance 기준")
+        if not items:
+            st.caption("표시할 뉴스가 없습니다.")
+            return
+        cards = []
+        for n in items:
+            title = html.escape(n["title"])
+            link = _safe_link(n["url"])
+            publisher = html.escape(n["publisher"])
+            ago = format_ago(n["published"])
+            title_html = f"<a href='{link}' target='_blank' rel='noopener' class='nw-link'>{title}</a>" if link else title
+            cards.append(
+                "<div class='nw-card'>"
+                f"<div class='nw-meta'><span class='nw-pub'>{publisher}</span><span>{ago}</span></div>"
+                f"<div class='nw-title'>{title_html}</div>"
+                "</div>"
+            )
+        style = (
+            "<style>"
+            ".nw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;}"
+            ".nw-card{border:1px solid #e4e7ec;border-radius:10px;padding:10px 12px;background:#fff;}"
+            ".nw-card:hover{border-color:#98a2b3;box-shadow:0 1px 4px rgba(16,24,40,.08);}"
+            ".nw-meta{display:flex;justify-content:space-between;font-size:11px;color:#667085;margin-bottom:6px;}"
+            ".nw-pub{font-weight:600;color:#344054;}"
+            ".nw-title{font-size:13px;line-height:1.45;font-weight:600;color:#101828;"
+            "display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;}"
+            ".nw-link{color:inherit;text-decoration:none;}"
+            ".nw-link:hover{text-decoration:underline;}"
+            "</style>"
+        )
+        st.markdown(style + "<div class='nw-grid'>" + "".join(cards) + "</div>", unsafe_allow_html=True)
+
+
+def _pick_ticker(name: str) -> None:
+    """관심종목 버튼 클릭: 사이드바 종목 선택과 같은 값을 바꿉니다 (콜백에서만 세션 값을 바꿀 수 있음)."""
+    st.session_state["ticker_choice"] = name
+
+
+def render_watchlist_buttons(names: list[str], current: str) -> None:
+    """차트 왼쪽의 관심종목 목록. 클릭하면 바로 해당 종목 차트로 바뀝니다."""
+    with st.container(height=FRAME_HEIGHT, border=True):
+        st.markdown("**관심종목**")
+        for name in names:
+            st.button(
+                name,
+                key=f"pick_{name}",
+                type="primary" if name == current else "secondary",
+                use_container_width=True,
+                on_click=_pick_ticker,
+                args=(name,),
+            )
 
 
 def _slice(df: pd.DataFrame, days: int | None) -> pd.DataFrame:
@@ -347,7 +435,7 @@ def render_chart() -> None:
     period_labels = list(PERIODS)
     with st.sidebar:
         st.header("차트 설정")
-        choice = st.selectbox("종목", list(labels))
+        choice = st.selectbox("종목", list(labels), key="ticker_choice")
         display_label = st.selectbox("차트 표시 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
         stats_label = st.selectbox("통계 기간", period_labels, index=period_labels.index(DEFAULT_STATS))
         window = st.slider("중복 판정 기간 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
@@ -402,7 +490,9 @@ def render_chart() -> None:
     )
 
     # 차트와 우측 패널을 고정 높이 프레임으로 나눠 한 화면에서 함께 봅니다. 각 프레임 안에서만 스크롤됩니다.
-    chart_col, side_col = st.columns([3, 2])
+    list_col, chart_col, side_col = st.columns([1.3, 3, 2])
+    with list_col:
+        render_watchlist_buttons(list(labels), choice)
     with chart_col:
         with st.container(height=FRAME_HEIGHT, border=True):
             fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
@@ -411,6 +501,8 @@ def render_chart() -> None:
     with side_col:
         with st.container(height=FRAME_HEIGHT, border=True):
             render_side_panel(ticker, df, load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY))
+
+    render_news(ticker)
 
     view_df = _slice(df, display_days)
     st.subheader(f"시그널 발생 이력 (표시 기간: {display_label})")
@@ -454,17 +546,41 @@ def render_chart() -> None:
     )
 
 
+CSS = """
+<style>
+.block-container {padding-top: 1rem; padding-bottom: 0.5rem;}
+h3 {margin: 0 !important; padding: 0 !important;}
+div[data-testid="stVerticalBlock"] {gap: 0.6rem;}
+</style>
+"""
+
+
+@st.dialog("관심종목 관리", width="large")
+def manage_dialog() -> None:
+    """관심종목 관리는 팝업으로 엽니다 (탭 대신 우측 상단 버튼)."""
+    render_manage()
+
+
+def render_header() -> None:
+    title_col, refresh_col, manage_col = st.columns([7, 1.4, 1.6])
+    with title_col:
+        st.markdown("### 매수 시그널 뷰어")
+    with refresh_col:
+        if st.button("새로고침", use_container_width=True):
+            st.cache_data.clear()  # 시세, 지표, 뉴스 캐시를 모두 비우고 다시 가져옵니다
+            st.rerun()
+    with manage_col:
+        if st.button("관심종목 관리", use_container_width=True):
+            manage_dialog()
+
+
 def main() -> None:
     st.set_page_config(page_title="매수 시그널 뷰어", layout="wide")
-    st.markdown("### 매수 시그널 뷰어")
+    st.markdown(CSS, unsafe_allow_html=True)
+    render_header()
     st.caption(DISCLAIMER)
     render_market_bar()
-
-    tab_chart, tab_manage = st.tabs(["차트", "관심종목 관리"])
-    with tab_manage:
-        render_manage()
-    with tab_chart:
-        render_chart()
+    render_chart()
 
 
 main()

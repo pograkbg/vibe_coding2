@@ -96,6 +96,28 @@ def build_overview(quotes: dict[str, dict[str, Any] | None]) -> dict[str, list[d
     return groups
 
 
+FLAT_THRESHOLD_PCT = 0.05  # 이 범위 안의 등락은 보합으로 봅니다 (%)
+
+# 국내 관례: 상승은 빨강, 하락은 파랑 (차트 색과 동일)
+DIRECTION_STYLE = {
+    "up": ("▲", "상승", "#d62728"),
+    "flat": ("─", "보합", "#667085"),
+    "down": ("▼", "하락", "#1f77b4"),
+    "none": ("", "데이터 없음", "#98a2b3"),
+}
+
+
+def direction(change_pct: float | None, threshold: float = FLAT_THRESHOLD_PCT) -> str:
+    """등락률로 방향을 판정합니다: up / flat / down / none(데이터 없음)."""
+    if change_pct is None:
+        return "none"
+    if change_pct > threshold:
+        return "up"
+    if change_pct < -threshold:
+        return "down"
+    return "flat"
+
+
 def format_value(value: float | None, kind: str) -> str:
     if value is None:
         return "데이터 없음"
