@@ -29,7 +29,7 @@ from src.market_overview import (
     INDICATORS,
     build_overview,
     fetch_overview,
-    group_table_html,
+    indicator_tile_html,
     quote_from_closes,
 )
 from src.news import fetch_news, format_ago, translate_titles
@@ -115,11 +115,19 @@ def render_market_bar() -> None:
         f"**시장 개요** · 기준일 **{as_of}** · 조회 {cached['fetched_at']} · "
         "Yahoo Finance 기준, 지연될 수 있는 참고 자료"
     )
-    # 인베스팅닷컴 스타일: 그룹마다 작은 표 (항목, 현재가, 등락, 등락률)
-    cols = st.columns(len(MARKET_GROUPS))
-    for col, (group, rows) in zip(cols, build_overview(quotes).items()):
-        with col:
-            st.markdown(group_table_html(group, rows), unsafe_allow_html=True)
+    # 타일 띠: 지표 하나가 칸 하나 (이름 · 현재값 · 등락폭과 등락률)
+    tiles = []
+    for _, rows in build_overview(quotes).items():
+        tiles.extend(indicator_tile_html(row) for row in rows)
+    st.markdown(
+        "<style>.mk-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}"
+        ".mk-tile{border:1px solid var(--line,#e4e7ec);border-radius:10px;padding:8px 10px;background:var(--card,#fff)}"
+        ".mk-name{font-size:12px;color:var(--muted,#667085)}"
+        ".mk-val{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--fg,#101828)}"
+        ".mk-chg{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}</style>"
+        f"<div class='mk-strip'>{''.join(tiles)}</div>",
+        unsafe_allow_html=True,
+    )
 
 
 def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:

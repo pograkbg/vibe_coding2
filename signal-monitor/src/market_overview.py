@@ -132,6 +132,24 @@ def _fmt_change(change: float | None, kind: str) -> str:
     return f"{change:+,.2f}"
 
 
+def indicator_tile_html(row: dict[str, Any]) -> str:
+    """지표 한 칸: 이름(작게), 현재값(크게), 등락폭과 등락률(상승 빨강, 하락 파랑, 보합 회색)."""
+    d = direction(row["change_pct"])
+    _, _, color = DIRECTION_STYLE[d]
+    value = html.escape(format_value(row["value"], row["kind"]))
+    if row["change_pct"] is None:
+        chg = "-"
+    else:
+        chg = f"{html.escape(_fmt_change(row.get('change'), row['kind']))} ({row['change_pct']:+.2f}%)"
+    return (
+        "<div class='mk-tile'>"
+        f"<div class='mk-name'>{html.escape(row['label'])}</div>"
+        f"<div class='mk-val'>{value}</div>"
+        f"<div class='mk-chg' style='color:{color}'>{chg}</div>"
+        "</div>"
+    )
+
+
 def group_table_html(group: str, rows: list[dict[str, Any]]) -> str:
     """인베스팅닷컴 스타일의 그룹 표: 항목 / 현재가 / 등락 / 등락률 / 방향.
 
