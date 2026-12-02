@@ -84,6 +84,10 @@ def atoms_for(df: pd.DataFrame) -> pd.DataFrame:
 def load_all() -> dict[str, pd.DataFrame]:
     path, _ = universe_info()
     uni = pd.read_csv(path, encoding="utf-8-sig", dtype=str)
+    # 나스닥 100 중 S&P 500에 없는 종목도 포함 (유니버스 = S&P 500 ∪ 나스닥 100)
+    extra = ROOT / "data" / "universe" / "ndx_only_20261202.csv"
+    if extra.exists():
+        uni = pd.concat([uni, pd.read_csv(extra, encoding="utf-8-sig", dtype=str)], ignore_index=True)
     tickers = [t for t in uni["ticker"].dropna().unique() if t not in FAILED]
     data = {}
     for code in tickers:
