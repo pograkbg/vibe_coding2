@@ -12,17 +12,30 @@
 
 from __future__ import annotations
 
-from datetime import date
+import html
+from datetime import date, datetime
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.analyst import fetch_analyst_raw, normalize_analyst, yahoo_symbol
 from src.backtest_stats import stats_table
 from src.collectors import fetch_ohlcv
 from src.collectors.base import DataError
 from src.config import CONFIG_DIR, ConfigError, Ticker, load_signal_settings, load_watchlist
+from src.market_overview import (
+    DIRECTION_STYLE,
+    INDICATORS,
+    build_overview,
+    direction,
+    fetch_index_closes,
+    fetch_overview,
+    format_value,
+)
+from src.news import fetch_news, format_ago
 from src.pipeline import analyze_ticker
+from src.scoring import analyst_part, composite, index_symbol, market_part, technical_part
 from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW, confluence
 from src.signals.base import REGISTRY
 from src.watchlist_store import WATCHLIST_PATH, add_ticker, list_tickers, make_ticker, save_edits
@@ -31,6 +44,9 @@ DISCLAIMER = "본 화면은 기술적 분석 참고 자료이며 투자 권유�
 MARKER_COLORS = ["#e4572e", "#17bebb", "#76b041", "#ffc914", "#6a4c93", "#f15bb5", "#00bbf9"]
 MARKET_LABEL = {"US": "미국", "KR": "국내"}
 DATA_START = date(1990, 1, 1)  # 전체 기간 조회를 위해 가능한 한 길게 받습니다 (캐시됨)
+MARKET_GROUPS = list(dict.fromkeys(group for group, _, _, _ in INDICATORS))  # 시장 개요 그룹 순서
+FRAME_HEIGHT = 480  # 차트와 우측 패널의 고정 높이(px). 시장 개요와 함께 한 화면에 들어가도록 잡은 값
+CHART_HEIGHT = 440  # 프레임 안의 차트 높이 (프레임보다 작아야 스크롤 없이 보임)
 
 # 기간 라벨 -> 일수 (None이면 전체)
 PERIODS: dict[str, int | None] = {"3개월": 92, "6개월": 183, "1년": 365, "2년": 730, "5년": 1825, "전체": None}
@@ -52,6 +68,180 @@ def load_tickers() -> list[dict]:
         {"ticker": t.ticker, "market": t.market, "name": t.name, "target_price": t.target_price, "overrides": t.overrides}
         for t in load_watchlist(WATCHLIST_PATH)
     ]
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_market_quotes() -> dict:
+    """상단 시장 지표 시세 (5분 캐시). 항목별 실패는 None으로 들어옵니다. 조회 시각을 함께 저장합니다."""
+    return {"quotes": fetch_overview(), "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M")}
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_analyst(market: str, code: str) -> dict:
+    """애널리스트 원본 데이터 (15분 캐시). 현재가와의 결합은 화면에서 합니다."""
+    return fetch_analyst_raw(yahoo_symbol(market, code))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_index(market: str) -> pd.Series | None:
+    return fetch_index_closes(index_symbol(market))
+
+
+def _indicator_html(row: dict) -> str:
+    """시장 지표 한 항목: 이름, 값, 방향(▲ 상승 / ─ 보합 / ▼ 하락)과 등락률."""
+    value = html.escape(format_value(row["value"], row["kind"]))
+    d = direction(row["change_pct"])
+    arrow, word, color = DIRECTION_STYLE[d]
+    tag = ""
+    if d != "none":
+        tag = f" <span style='color:{color};font-weight:600'>{arrow} {word} {row['change_pct']:+.2f}%</span>"
+    return f"{html.escape(row['label'])} <b>{value}</b>{tag}"
+
+
+def render_market_bar() -> None:
+    """상단 시장 개요 (얇은 띠): 기준 시점과 조회 시각을 함께 표시합니다."""
+    cached = load_market_quotes()
+    quotes = cached["quotes"]
+    dates = [q["as_of"] for q in quotes.values() if q]
+    as_of = max(dates).isoformat() if dates else "확인 불가"
+    st.markdown(
+        f"**시장 개요** · 기준일 **{as_of}** · 조회 {cached['fetched_at']} · "
+        "Yahoo Finance 기준, 지연될 수 있는 참고 자료"
+    )
+    cols = st.columns(len(MARKET_GROUPS))
+    for col, (group, rows) in zip(cols, build_overview(quotes).items()):
+        with col:
+            items = []
+            for row in rows:
+                items.append(_indicator_html(row))
+            # 그룹당 두 줄(제목, 항목 목록)로 줄여 한 화면에 차트가 들어가도록 합니다
+            st.markdown(f"**{group}**  \n" + " &nbsp;·&nbsp; ".join(items), unsafe_allow_html=True)
+
+
+def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
+    """우측 패널: 종합평가 점수, 기술적 요약, 애널리스트, 점수 산출 내역."""
+    # 점수는 선택한 시그널과 무관하게 설정된 전체 시그널 기준으로 계산합니다 (매도 포함, 보유 여부와 무관하게 계산)
+    full = analyze_ticker(ticker, df, settings, window=1, sell_scope="all")
+    price = float(df["close"].iloc[-1])
+
+    raw = load_analyst(ticker.market, ticker.ticker)
+    analyst = normalize_analyst(raw.get("targets"), raw.get("recs"), price)
+    tech = technical_part(df, full.snapshot)
+    ana = analyst_part(analyst)
+    mkt = market_part(load_index(ticker.market))
+    result = composite((tech[0], tech[1]), (ana[0], ana[1]), (mkt[0], mkt[1]))
+
+    st.subheader("종합평가 (참고 점수)")
+    st.metric("점수 (-100 ~ +100)", f"{result['score']:+.1f}", result["label"])
+    if result["excluded"]:
+        st.caption(f"데이터가 없어 제외된 항목: {', '.join(result['excluded'])} (가중치 재배분)")
+
+    st.markdown("**기술적 요약**")
+    s = tech[2]
+    close_txt = f"{s['close']:,.2f}" if s["close"] is not None else "-"
+    rsi_txt = f"{s['rsi']:.1f}" if s["rsi"] is not None else "-"
+    lines = [
+        f"- 매수 패밀리 {s['buy_families']}개 / 시그널 {s['buy_signals']}개",
+        f"- 매도 패밀리 {s['sell_families']}개 / 시그널 {s['sell_signals']}개",
+        f"- 종가 {close_txt}, RSI(14) {rsi_txt}",
+    ]
+    st.write("\n".join(lines))
+
+    st.markdown("**애널리스트 (Yahoo Finance)**")
+    if analyst is None:
+        st.write("데이터 없음 (국내 종목 또는 Yahoo에 등록된 의견이 없습니다)")
+    else:
+        m = analyst
+        a1, a2 = st.columns(2)
+        a1.metric("평균 목표가", f"{m['target_mean']:,.2f}" if m["target_mean"] else "-")
+        a2.metric("상승 여력", f"{m['upside_pct']:+.1f}%" if m["upside_pct"] is not None else "-")
+        if m["counts"]:
+            c = m["counts"]
+            st.write(
+                f"의견 {m['total']}개: 강매수 {c['strongBuy']} · 매수 {c['buy']} · 보유 {c['hold']} · "
+                f"매도 {c['sell']} · 강매도 {c['strongSell']}"
+            )
+        if m["target_high"] and m["target_low"]:
+            st.write(f"목표가 범위: {m['target_low']:,.2f} ~ {m['target_high']:,.2f}")
+
+    st.markdown("**점수 산출 내역**")
+    for block in result["breakdown"]:
+        score_txt = "데이터 없음 (제외)" if block["점수"] is None else f"{block['점수']:+.1f}점 · 가중치 {block['가중치']:.0%}"
+        with st.expander(f"{block['항목']}: {score_txt}"):
+            if block["세부"]:
+                st.dataframe(pd.DataFrame(block["세부"]), hide_index=True, use_container_width=True)
+            else:
+                st.write("세부 항목이 없습니다.")
+    st.caption("가중치와 배점은 임의로 정한 값입니다. 검증 전까지 참고용으로만 보세요.")
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_news(symbols: tuple[str, ...]) -> list[dict]:
+    """종목 뉴스와 시장 지수 뉴스 (10분 캐시)."""
+    return fetch_news(list(symbols))
+
+
+def _safe_link(url: str | None) -> str:
+    """http(s) 링크만 허용합니다. 그 밖의 주소는 링크를 걸지 않습니다."""
+    return html.escape(url) if url and url.startswith(("http://", "https://")) else ""
+
+
+def render_news(ticker: Ticker) -> None:
+    """주요 뉴스: 카드형 그리드. 제목을 누르면 원문으로 이동합니다."""
+    symbols = (yahoo_symbol(ticker.market, ticker.ticker), index_symbol(ticker.market))
+    items = load_news(symbols)
+    with st.container(height=340, border=True):
+        st.markdown("**주요 뉴스** · Yahoo Finance 기준")
+        if not items:
+            st.caption("표시할 뉴스가 없습니다.")
+            return
+        cards = []
+        for n in items:
+            title = html.escape(n["title"])
+            link = _safe_link(n["url"])
+            publisher = html.escape(n["publisher"])
+            ago = format_ago(n["published"])
+            title_html = f"<a href='{link}' target='_blank' rel='noopener' class='nw-link'>{title}</a>" if link else title
+            cards.append(
+                "<div class='nw-card'>"
+                f"<div class='nw-meta'><span class='nw-pub'>{publisher}</span><span>{ago}</span></div>"
+                f"<div class='nw-title'>{title_html}</div>"
+                "</div>"
+            )
+        style = (
+            "<style>"
+            ".nw-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px;}"
+            ".nw-card{border:1px solid #e4e7ec;border-radius:10px;padding:10px 12px;background:#fff;}"
+            ".nw-card:hover{border-color:#98a2b3;box-shadow:0 1px 4px rgba(16,24,40,.08);}"
+            ".nw-meta{display:flex;justify-content:space-between;font-size:11px;color:#667085;margin-bottom:6px;}"
+            ".nw-pub{font-weight:600;color:#344054;}"
+            ".nw-title{font-size:13px;line-height:1.45;font-weight:600;color:#101828;"
+            "display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;}"
+            ".nw-link{color:inherit;text-decoration:none;}"
+            ".nw-link:hover{text-decoration:underline;}"
+            "</style>"
+        )
+        st.markdown(style + "<div class='nw-grid'>" + "".join(cards) + "</div>", unsafe_allow_html=True)
+
+
+def _pick_ticker(name: str) -> None:
+    """관심종목 버튼 클릭: 사이드바 종목 선택과 같은 값을 바꿉니다 (콜백에서만 세션 값을 바꿀 수 있음)."""
+    st.session_state["ticker_choice"] = name
+
+
+def render_watchlist_buttons(names: list[str], current: str) -> None:
+    """차트 왼쪽의 관심종목 목록. 클릭하면 바로 해당 종목 차트로 바뀝니다."""
+    with st.container(height=FRAME_HEIGHT, border=True):
+        st.markdown("**관심종목**")
+        for name in names:
+            st.button(
+                name,
+                key=f"pick_{name}",
+                type="primary" if name == current else "secondary",
+                use_container_width=True,
+                on_click=_pick_ticker,
+                args=(name,),
+            )
 
 
 def _slice(df: pd.DataFrame, days: int | None) -> pd.DataFrame:
@@ -245,7 +435,7 @@ def render_chart() -> None:
     period_labels = list(PERIODS)
     with st.sidebar:
         st.header("차트 설정")
-        choice = st.selectbox("종목", list(labels))
+        choice = st.selectbox("종목", list(labels), key="ticker_choice")
         display_label = st.selectbox("차트 표시 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
         stats_label = st.selectbox("통계 기간", period_labels, index=period_labels.index(DEFAULT_STATS))
         window = st.slider("중복 판정 기간 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
@@ -291,14 +481,28 @@ def render_chart() -> None:
     names = {sid: REGISTRY[sid].name for sid in REGISTRY}
     families = {sid: settings[sid].family for sid in sel_ids}
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("현재가", f"{df['close'].iloc[-1]:,.2f}" if ticker.market == "US" else f"{df['close'].iloc[-1]:,.0f}")
-    c2.metric("기준일", str(df.index[-1].date()))
-    c3.metric("중복 (패밀리 / 시그널)", f"{res.snapshot['family_count']} / {res.snapshot['matched_count']}")
-    c4.metric("데이터 상태", "지연" if res.stale else "정상")
+    price = df["close"].iloc[-1]
+    price_txt = f"{price:,.2f}" if ticker.market == "US" else f"{price:,.0f}"
+    status = "지연" if res.stale else "정상"
+    st.markdown(
+        f"**{ticker.name}** · 현재가 **{price_txt}** · 기준일 {df.index[-1].date()} · "
+        f"중복 {res.snapshot['family_count']} / {res.snapshot['matched_count']} · 데이터 {status}"
+    )
 
-    fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
-    st.plotly_chart(fig, use_container_width=True)
+    # 차트와 우측 패널을 고정 높이 프레임으로 나눠 한 화면에서 함께 봅니다. 각 프레임 안에서만 스크롤됩니다.
+    list_col, chart_col, side_col = st.columns([1.3, 3, 2])
+    with list_col:
+        render_watchlist_buttons(list(labels), choice)
+    with chart_col:
+        with st.container(height=FRAME_HEIGHT, border=True):
+            fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
+            fig.update_layout(height=CHART_HEIGHT)
+            st.plotly_chart(fig, use_container_width=True)
+    with side_col:
+        with st.container(height=FRAME_HEIGHT, border=True):
+            render_side_panel(ticker, df, load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY))
+
+    render_news(ticker)
 
     view_df = _slice(df, display_days)
     st.subheader(f"시그널 발생 이력 (표시 기간: {display_label})")
@@ -342,16 +546,41 @@ def render_chart() -> None:
     )
 
 
+CSS = """
+<style>
+.block-container {padding-top: 1rem; padding-bottom: 0.5rem;}
+h3 {margin: 0 !important; padding: 0 !important;}
+div[data-testid="stVerticalBlock"] {gap: 0.6rem;}
+</style>
+"""
+
+
+@st.dialog("관심종목 관리", width="large")
+def manage_dialog() -> None:
+    """관심종목 관리는 팝업으로 엽니다 (탭 대신 우측 상단 버튼)."""
+    render_manage()
+
+
+def render_header() -> None:
+    title_col, refresh_col, manage_col = st.columns([7, 1.4, 1.6])
+    with title_col:
+        st.markdown("### 매수 시그널 뷰어")
+    with refresh_col:
+        if st.button("새로고침", use_container_width=True):
+            st.cache_data.clear()  # 시세, 지표, 뉴스 캐시를 모두 비우고 다시 가져옵니다
+            st.rerun()
+    with manage_col:
+        if st.button("관심종목 관리", use_container_width=True):
+            manage_dialog()
+
+
 def main() -> None:
     st.set_page_config(page_title="매수 시그널 뷰어", layout="wide")
-    st.title("매수 시그널 뷰어")
+    st.markdown(CSS, unsafe_allow_html=True)
+    render_header()
     st.caption(DISCLAIMER)
-
-    tab_chart, tab_manage = st.tabs(["차트", "관심종목 관리"])
-    with tab_manage:
-        render_manage()
-    with tab_chart:
-        render_chart()
+    render_market_bar()
+    render_chart()
 
 
 main()

@@ -46,8 +46,12 @@ class EmailError(Exception):
     """SMTP 설정 누락이나 발송 실패."""
 
 
-def load_env(path: Path = ENV_PATH) -> None:
-    """.env 파일을 읽어 환경변수에 넣습니다. 이미 설정된 환경변수는 덮어쓰지 않습니다."""
+def load_env(path: Path | None = None) -> None:
+    """.env 파일을 읽어 환경변수에 넣습니다. 이미 설정된 환경변수는 덮어쓰지 않습니다.
+
+    path를 생략하면 호출 시점의 ENV_PATH를 씁니다 (테스트에서 경로를 바꿀 수 있도록).
+    """
+    path = path or ENV_PATH
     if not path.exists():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():

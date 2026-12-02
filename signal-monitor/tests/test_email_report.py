@@ -114,6 +114,11 @@ def test_send_without_credentials_raises(monkeypatch, tmp_path):
     for key in ("SMTP_USER", "SMTP_APP_PASSWORD", "MAIL_TO"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr("src.email_report.ENV_PATH", tmp_path / "missing.env")
+
+    def _no_network(*args, **kwargs):  # 테스트에서 실제 SMTP 연결이 일어나면 즉시 실패
+        raise AssertionError("테스트 중 SMTP 연결을 시도했습니다")
+
+    monkeypatch.setattr("src.email_report.smtplib.SMTP_SSL", _no_network)
     with pytest.raises(EmailError):
         send_email("제목", "<p>본문</p>", "본문")
 
