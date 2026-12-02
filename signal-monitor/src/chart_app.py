@@ -65,7 +65,14 @@ def load_prices(market: str, code: str) -> pd.DataFrame:
 def load_tickers() -> list[dict]:
     """활성 종목만 반환 (차트 탭용)."""
     return [
-        {"ticker": t.ticker, "market": t.market, "name": t.name, "target_price": t.target_price, "overrides": t.overrides}
+        {
+            "ticker": t.ticker,
+            "market": t.market,
+            "asset_type": t.asset_type,
+            "name": t.name,
+            "target_price": t.target_price,
+            "overrides": t.overrides,
+        }
         for t in load_watchlist(WATCHLIST_PATH)
     ]
 
@@ -234,25 +241,33 @@ def _pick_ticker(name: str) -> None:
     st.session_state["ticker_choice"] = name
 
 
-MARKET_SWITCH_CODE = {"국내": "KR", "국외": "US"}
+MARKET_SWITCH_CODE = {"국내": "KR", "국외 주식": "US_STOCK", "국외 ETF": "US_ETF"}
+
+
+def watch_group(market: str, asset_type: str) -> str:
+    """관심종목 그룹: 국내, 국외 주식, 국외 ETF."""
+    if market == "KR":
+        return "KR"
+    return "US_ETF" if asset_type == "etf" else "US_STOCK"
 
 
 def _switch_market(items: list[tuple[str, str]]) -> None:
-    """국내/국외 스위치를 바꾸면 해당 시장의 첫 종목으로 차트를 전환합니다."""
+    """스위치를 바꾸면 해당 그룹의 첫 종목으로 차트를 전환합니다."""
     code = MARKET_SWITCH_CODE[st.session_state["watch_market"]]
-    firsts = [label for label, market in items if market == code]
+    firsts = [label for label, group in items if group == code]
     if firsts:
         st.session_state["ticker_choice"] = firsts[0]
 
 
-def render_watchlist_buttons(items: list[tuple[str, str]], current: str, current_market: str) -> None:
-    """차트 왼쪽의 관심종목 목록. 국내/국외 스위치로 나누고, 클릭하면 해당 종목 차트로 바뀝니다."""
+def render_watchlist_buttons(items: list[tuple[str, str]], current: str, current_group: str) -> None:
+    """차트 왼쪽의 관심종목 목록. 국내 / 국외 주식 / 국외 ETF로 나누고, 클릭하면 해당 종목 차트로 바뀝니다."""
     with st.container(height=FRAME_HEIGHT, border=True):
         st.markdown("**관심종목**")
+        options = list(MARKET_SWITCH_CODE)
         market_label = st.radio(
             "시장",
-            list(MARKET_SWITCH_CODE),
-            index=0 if current_market == "KR" else 1,
+            options,
+            index=list(MARKET_SWITCH_CODE.values()).index(current_group),
             horizontal=True,
             key="watch_market",
             label_visibility="collapsed",
@@ -260,8 +275,8 @@ def render_watchlist_buttons(items: list[tuple[str, str]], current: str, current
             args=(items,),
         )
         code = MARKET_SWITCH_CODE[market_label]
-        for label, market in items:
-            if market != code:
+        for label, group in items:
+            if group != code:
                 continue
             st.button(
                 label,
@@ -533,6 +548,7 @@ def render_chart() -> None:
     names = {sid: REGISTRY[sid].name for sid in REGISTRY}
     families = {sid: settings[sid].family for sid in sel_ids}
 
+    st.divider()
     # 종목 헤더: 종목명, 현재가, 등락을 크게 보여 줍니다 (전문 주식 화면의 시세 헤더)
     price = df["close"].iloc[-1]
     price_txt = f"{price:,.2f}" if ticker.market == "US" else f"{price:,.0f}"
@@ -557,8 +573,8 @@ def render_chart() -> None:
     # 3열 구성: 왼쪽 관심종목, 가운데 차트, 오른쪽 분석 탭 (종합평가 · 뉴스)
     list_col, chart_col, side_col = st.columns([1.1, 3.2, 1.9])
     with list_col:
-        items = [(label, t["market"]) for label, t in labels.items()]
-        render_watchlist_buttons(items, choice, labels[choice]["market"])
+        items = [(label, watch_group(t["market"], t.get("asset_type", "stock"))) for label, t in labels.items()]
+        render_watchlist_buttons(items, choice, watch_group(labels[choice]["market"], labels[choice].get("asset_type", "stock")))
     with chart_col:
         fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
         fig.update_layout(height=CHART_HEIGHT, margin=dict(l=10, r=10, t=30, b=10))
@@ -570,6 +586,7 @@ def render_chart() -> None:
         with tab_news:
             render_news(ticker)
 
+    st.divider()
     # 하단: 시그널 이력과 사후 통계를 탭으로 나눠 한 화면에서 전환해 봅니다
     tab_hist, tab_stat = st.tabs([f"시그널 이력 ({display_label})", f"사후 수익률 통계 ({stats_label})"])
     with tab_hist:
@@ -655,6 +672,7 @@ def main() -> None:
     render_header()
     st.caption(DISCLAIMER)
     render_market_bar()
+    st.divider()
     render_chart()
 
 
