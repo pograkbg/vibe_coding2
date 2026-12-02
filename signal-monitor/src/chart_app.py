@@ -320,7 +320,7 @@ def render_watchlist_buttons(items: list[tuple[str, str]], current: str, current
     )
     code = MARKET_SWITCH_CODE[market_label]
     shown = [label for label, group in items if group == code]
-    per_row = 6
+    per_row = 10  # 한 줄에 10개씩
     for i in range(0, len(shown), per_row):
         chunk = shown[i:i + per_row]
         cols = st.columns(per_row)
@@ -563,10 +563,9 @@ def render_chart() -> None:
     items = [(label, watch_group(t["market"], t.get("asset_type", "stock"))) for label, t in labels.items()]
     render_watchlist_buttons(items, choice, watch_group(labels[choice]["market"], labels[choice].get("asset_type", "stock")))
 
-    # 차트 설정은 팝오버로 (차트 공간을 넓게 유지)
-    with st.popover("차트 설정"):
-        display_label = st.selectbox("차트 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
-        window = st.slider("중복 판정 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
+    # 차트 설정 값은 상단 우측 '설정' 메뉴에서 읽습니다
+    display_label = st.session_state.get("display_label", DEFAULT_DISPLAY)
+    window = st.session_state.get("window_days", 1)
     mode = "시그널"  # 중복은 발생한 시그널 개수로 셉니다 (패밀리 집계 개념은 화면에서 제외)
 
     display_days = PERIODS[display_label]
@@ -585,10 +584,8 @@ def render_chart() -> None:
     direction = _direction()
     all_ids = [sid for sid in settings if REGISTRY[sid].direction == direction]
     default_ids = [sid for sid in all_ids if settings[sid].enabled]
-    # 표시 시그널과 중복 강조 기준은 차트 위 팝오버에서 고릅니다 (사이드바 없이 한 화면 구성)
-    with st.popover("표시 시그널 설정", use_container_width=False):
-        sel_ids = st.multiselect("표시할 시그널", all_ids, default=default_ids, format_func=lambda s: REGISTRY[s].name)
-        min_n = st.number_input("중복 강조 기준 (최소 개수)", min_value=1, max_value=max(len(sel_ids), 1), value=min(2, max(len(sel_ids), 1)))
+    sel_ids = [s for s in st.session_state.get(f"sel_sigs_{direction}", default_ids) if s in all_ids]
+    min_n = st.session_state.get(f"min_n_{direction}", min(2, max(len(sel_ids), 1)))
 
     try:
         df = load_prices(ticker.market, ticker.ticker)
@@ -692,12 +689,23 @@ def _direction() -> str:
 
 
 def render_header() -> None:
-    title_col, dir_col, refresh_col, manage_col = st.columns([5, 2.2, 1.4, 1.6])
+    title_col, dir_col, settings_col, refresh_col, manage_col = st.columns([4.2, 2.2, 1.2, 1.2, 1.6])
     with title_col:
         st.markdown("### 시그널 뷰어")
     with dir_col:
         # 토글: 매수 시그널 / 매도 시그널 (차트 마커, 통계, 현재 근거가 함께 바뀜)
         st.segmented_control("방향", ["매수", "매도"], default="매수", key="sig_dir", label_visibility="collapsed")
+    with settings_col:
+        with st.popover("설정", use_container_width=True):
+            st.selectbox("차트 기간", list(PERIODS), index=list(PERIODS).index(DEFAULT_DISPLAY), key="display_label")
+            st.slider("중복 판정 (거래일)", MIN_WINDOW, MAX_WINDOW, 1, key="window_days")
+            d = _direction()
+            s_all = load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY)
+            opts = [sid for sid in s_all if REGISTRY[sid].direction == d]
+            dflt = [sid for sid in opts if s_all[sid].enabled]
+            st.multiselect("표시할 시그널", opts, default=dflt, format_func=lambda s: REGISTRY[s].name, key=f"sel_sigs_{d}")
+            n = max(len(st.session_state.get(f"sel_sigs_{d}", dflt)), 1)
+            st.number_input("중복 강조 기준 (최소 개수)", min_value=1, max_value=n, value=min(2, n), key=f"min_n_{d}")
     with refresh_col:
         if st.button("새로고침", use_container_width=True):
             st.cache_data.clear()  # 시세, 지표, 뉴스 캐시를 모두 비우고 다시 가져옵니다
