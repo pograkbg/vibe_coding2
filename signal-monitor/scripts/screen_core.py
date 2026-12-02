@@ -46,6 +46,8 @@ def describe(df: pd.DataFrame) -> dict:
     return {
         "RSI(14)": round(r, 1),
         "볼린저 위치(%B)": round(b, 1),
+        "MACD": round(float(macd.iloc[-1]), 2),
+        "시그널선": round(float(sig.iloc[-1]), 2),
         "MACD 상태": m_text,
         "점수": pts,
         "의견": opinion(pts),

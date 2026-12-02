@@ -734,7 +734,7 @@ def render_screening() -> None:
     res = pd.read_csv(path, encoding="utf-8-sig")
     base = res["유니버스 기준일"].iloc[0] if len(res) and "유니버스 기준일" in res.columns else "-"
     st.write(f"유니버스 기준일 {base} · 해당 종목 {len(res)}개")
-    cols = [c for c in ["종목", "종가", "RSI(14)", "볼린저 위치(%B)", "MACD 상태", "의견", "점수"] if c in res.columns]
+    cols = [c for c in ["종목", "종가", "RSI(14)", "볼린저 위치(%B)", "MACD", "시그널선", "MACD 상태", "의견", "점수"] if c in res.columns]
     st.dataframe(
         res[cols],
         hide_index=True,
@@ -743,10 +743,12 @@ def render_screening() -> None:
         column_config={
             "종목": st.column_config.TextColumn("종목", width="small"),
             "종가": st.column_config.NumberColumn("종가", format="%.2f", width="small"),
-            "RSI(14)": st.column_config.NumberColumn("RSI(14)", format="%.1f", width="small"),
-            "볼린저 위치(%B)": st.column_config.NumberColumn("볼린저 %B", format="%.1f", width="small"),
-            "MACD 상태": st.column_config.TextColumn("MACD 상태", width="large"),
-            "의견": st.column_config.TextColumn("의견", width="small"),
+            "RSI(14)": st.column_config.NumberColumn("RSI · 30 이하 매수", format="%.1f", width="small"),
+            "볼린저 위치(%B)": st.column_config.NumberColumn("볼린저 %B · 20 이하 매수", format="%.1f", width="small"),
+            "MACD": st.column_config.NumberColumn("MACD 값", format="%.2f", width="small"),
+            "시그널선": st.column_config.NumberColumn("시그널선 값", format="%.2f", width="small"),
+            "MACD 상태": st.column_config.TextColumn("MACD · 상향 돌파 매수", width="large"),
+            "의견": st.column_config.TextColumn("의견 · 합계 4↑ Strong buy / 2↑ Buy", width="medium"),
             "점수": st.column_config.NumberColumn("점수", format="%d", width="small"),
         },
     )
