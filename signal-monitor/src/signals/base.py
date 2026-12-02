@@ -15,7 +15,8 @@ from typing import Any, ClassVar
 
 import pandas as pd
 
-FAMILIES = ("momentum", "trend", "volume", "flow", "valuation", "event")
+FAMILIES = ("momentum", "trend", "volume", "flow", "valuation", "event", "risk")
+DIRECTIONS = ("buy", "sell")
 REGISTRY: dict[str, type["Signal"]] = {}
 
 
@@ -23,6 +24,7 @@ class Signal(ABC):
     id: ClassVar[str]
     name: ClassVar[str]
     family: ClassVar[str]
+    direction: ClassVar[str] = "buy"  # buy: 진입 조건, sell: 청산·경고 조건
     default_params: ClassVar[dict[str, Any]] = {}
 
     def __init__(self, params: dict[str, Any] | None = None) -> None:
@@ -50,6 +52,8 @@ def register(cls: type[Signal]) -> type[Signal]:
         raise TypeError(f"{cls.__name__}: id와 family는 필수입니다")
     if cls.family not in FAMILIES:
         raise ValueError(f"{cls.id}: 알 수 없는 family {cls.family}")
+    if cls.direction not in DIRECTIONS:
+        raise ValueError(f"{cls.id}: 알 수 없는 direction {cls.direction}")
     if cls.id in REGISTRY:
         raise ValueError(f"시그널 ID 중복: {cls.id}")
     REGISTRY[cls.id] = cls

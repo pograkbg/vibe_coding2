@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
+
 from src.signals.base import FAMILIES
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,11 @@ class Ticker:
     target_price: float | None = None
     overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
     enabled: bool = True
+    # 보유 정보 (선택 입력, PRD v2 §5.2)
+    held: bool = False
+    entry_price: float | None = None
+    entry_date: str | None = None
+    take_profit_price: float | None = None
 
 
 @dataclass
@@ -88,6 +95,22 @@ def parse_ticker(item: Any) -> Ticker | None:
     if asset_type not in ("stock", "etf"):
         asset_type = "stock"
 
+    held = item.get("held", False)
+    if not isinstance(held, bool):
+        logger.warning("held 값이 true/false가 아니어서 false로 처리합니다: %s=%r", code, held)
+        held = False
+
+    entry_price = _positive_float(item.get("entry_price"), "entry_price", code)
+    take_profit = _positive_float(item.get("take_profit_price"), "take_profit_price", code)
+
+    entry_date = item.get("entry_date")
+    if entry_date is not None:
+        try:
+            entry_date = pd.Timestamp(entry_date).date().isoformat()
+        except (ValueError, TypeError):
+            logger.warning("entry_date 형식이 잘못되어 무시합니다: %s=%r", code, entry_date)
+            entry_date = None
+
     return Ticker(
         ticker=code,
         market=market,
@@ -96,7 +119,24 @@ def parse_ticker(item: Any) -> Ticker | None:
         target_price=target,
         overrides=overrides,
         enabled=bool(item.get("enabled", True)),
+        held=held,
+        entry_price=entry_price,
+        entry_date=entry_date,
+        take_profit_price=take_profit,
     )
+
+
+def _positive_float(value: Any, key: str, code: str) -> float | None:
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        out = -1.0
+    if not out > 0:
+        logger.warning("%s 값이 올바르지 않아 무시합니다: %s=%r", key, code, value)
+        return None
+    return out
 
 
 def load_watchlist(path: Path = CONFIG_DIR / "watchlist.json") -> list[Ticker]:

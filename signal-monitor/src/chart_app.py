@@ -264,7 +264,8 @@ def render_chart() -> None:
     )
 
     settings = load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY)
-    all_ids = list(settings)
+    # 매도 시그널의 차트 표시는 3차 범위 (PRD v2 §8 FR-4). 1차에서는 매수 시그널만 노출
+    all_ids = [sid for sid in settings if REGISTRY[sid].direction == "buy"]
     default_ids = [sid for sid in all_ids if settings[sid].enabled]
     with st.sidebar:
         sel_ids = st.multiselect("표시할 시그널", all_ids, default=default_ids, format_func=lambda s: REGISTRY[s].name)

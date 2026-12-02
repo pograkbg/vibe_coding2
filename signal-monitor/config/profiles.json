@@ -1,0 +1,27 @@
+{
+  "_comment": "투자 기간 프로파일 (PRD v2 §5.1). signal_params는 signals.json 위에 덮어씁니다. 종목별 overrides가 최우선입니다.",
+  "profiles": {
+    "short": {
+      "bar": "daily",
+      "horizons": [5, 10],
+      "window_days": 1,
+      "signal_params": {
+        "SELL_STOP_LOSS": { "stop_pct": 0.08 },
+        "SELL_TRAILING_STOP": { "window": 20, "atr_mult": 2.0 },
+        "SELL_MA_BREAKDOWN": { "window": 20 }
+      }
+    },
+    "mid": {
+      "bar": "weekly",
+      "horizons": [20, 60],
+      "window_days": 5,
+      "signal_params": {
+        "MA_GOLDEN_CROSS": { "short": 10, "long": 30 },
+        "MA_PULLBACK_SUPPORT": { "window": 10 },
+        "SELL_STOP_LOSS": { "stop_pct": 0.12 },
+        "SELL_TRAILING_STOP": { "window": 60, "atr_mult": 3.0 },
+        "SELL_MA_BREAKDOWN": { "window": 10 }
+      }
+    }
+  }
+}
