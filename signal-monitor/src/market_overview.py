@@ -19,11 +19,9 @@ logger = logging.getLogger(__name__)
 # 형식: usd=달러, krw=원, pct=금리(%), idx=지수, 금리는 Yahoo가 %로 제공
 INDICATORS: list[tuple[str, str, str, str]] = [
     ("유가", "WTI", "CL=F", "usd"),
-    ("유가", "브렌트", "BZ=F", "usd"),
     ("금리", "미 10년물", "^TNX", "pct"),
     ("금리", "미 3개월물", "^IRX", "pct"),
     ("환율", "원/달러", "KRW=X", "krw"),
-    ("환율", "달러 인덱스", "DX-Y.NYB", "idx"),
     ("주요 선물", "S&P500", "ES=F", "idx"),
     ("주요 선물", "나스닥100", "NQ=F", "idx"),
     ("주요 선물", "다우", "YM=F", "idx"),
