@@ -48,7 +48,7 @@ MARKET_LABEL = {"US": "미국", "KR": "국내"}
 DATA_START = date(1990, 1, 1)  # 전체 기간 조회를 위해 가능한 한 길게 받습니다 (캐시됨)
 MARKET_GROUPS = list(dict.fromkeys(group for group, _, _, _ in INDICATORS))  # 시장 개요 그룹 순서
 FRAME_HEIGHT = 520  # 관심종목 목록 프레임 높이(px)
-CHART_HEIGHT = 520  # 차트 높이(px)
+CHART_HEIGHT = 640  # 차트 높이(px) — 상단에서 크게 보이도록 키움
 
 # 기간 라벨 -> 일수 (None이면 전체)
 PERIODS: dict[str, int | None] = {"3개월": 92, "6개월": 183, "1년": 365, "2년": 730, "5년": 1825, "전체": None}
@@ -245,7 +245,7 @@ def _safe_link(url: str | None) -> str:
 
 def render_news(ticker: Ticker) -> None:
     """주요 뉴스: 카드형 그리드. 제목을 누르면 원문으로 이동합니다."""
-    symbols = (yahoo_symbol(ticker.market, ticker.ticker), _news_index_symbol(ticker.market))
+    symbols = (yahoo_symbol(ticker.market, ticker.ticker),)  # 선택한 종목의 뉴스만
     items = load_news(symbols)
     with st.container(height=340, border=True):
         st.markdown("**주요 뉴스** · Yahoo Finance 기준")
@@ -306,25 +306,26 @@ def _switch_market(items: list[tuple[str, str]]) -> None:
 
 
 def render_watchlist_buttons(items: list[tuple[str, str]], current: str, current_group: str) -> None:
-    """차트 왼쪽의 관심종목 목록. 국내 / 국외 주식 / 국외 ETF로 나누고, 클릭하면 해당 종목 차트로 바뀝니다."""
-    with st.container(height=FRAME_HEIGHT, border=True):
-        st.markdown("**관심종목**")
-        options = list(MARKET_SWITCH_CODE)
-        market_label = st.radio(
-            "시장",
-            options,
-            index=list(MARKET_SWITCH_CODE.values()).index(current_group),
-            horizontal=True,
-            key="watch_market",
-            label_visibility="collapsed",
-            on_change=_switch_market,
-            args=(items,),
-        )
-        code = MARKET_SWITCH_CODE[market_label]
-        for label, group in items:
-            if group != code:
-                continue
-            st.button(
+    """관심종목 가로 메뉴바: 국내 / 국외 주식 / 국외 ETF 스위치 + 해당 그룹의 종목 버튼 줄."""
+    options = list(MARKET_SWITCH_CODE)
+    market_label = st.radio(
+        "시장",
+        options,
+        index=list(MARKET_SWITCH_CODE.values()).index(current_group),
+        horizontal=True,
+        key="watch_market",
+        label_visibility="collapsed",
+        on_change=_switch_market,
+        args=(items,),
+    )
+    code = MARKET_SWITCH_CODE[market_label]
+    shown = [label for label, group in items if group == code]
+    per_row = 6
+    for i in range(0, len(shown), per_row):
+        chunk = shown[i:i + per_row]
+        cols = st.columns(per_row)
+        for col, label in zip(cols, chunk):
+            col.button(
                 label,
                 key=f"pick_{label}",
                 type="primary" if label == current else "secondary",
@@ -558,10 +559,14 @@ def render_chart() -> None:
         st.session_state["ticker_choice"] = next(iter(labels))
     choice = st.session_state["ticker_choice"]
 
-    # 상단 툴바: 차트 표시 기간, 통계 기간, 중복 판정 설정
-    tb1, tb2 = st.columns([1.2, 2.0])
-    display_label = tb1.selectbox("차트 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
-    window = tb2.slider("중복 판정 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
+    # 상단: 관심종목 메뉴바 (국내 / 국외 주식 / 국외 ETF)
+    items = [(label, watch_group(t["market"], t.get("asset_type", "stock"))) for label, t in labels.items()]
+    render_watchlist_buttons(items, choice, watch_group(labels[choice]["market"], labels[choice].get("asset_type", "stock")))
+
+    # 차트 설정은 팝오버로 (차트 공간을 넓게 유지)
+    with st.popover("차트 설정"):
+        display_label = st.selectbox("차트 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
+        window = st.slider("중복 판정 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
     mode = "시그널"  # 중복은 발생한 시그널 개수로 셉니다 (패밀리 집계 개념은 화면에서 제외)
 
     display_days = PERIODS[display_label]
@@ -628,10 +633,7 @@ def render_chart() -> None:
     )
 
     # 3열 구성: 왼쪽 관심종목, 가운데 차트, 오른쪽 분석 탭 (시그널 통계 · 뉴스)
-    list_col, chart_col, side_col = st.columns([1.1, 3.2, 1.9])
-    with list_col:
-        items = [(label, watch_group(t["market"], t.get("asset_type", "stock"))) for label, t in labels.items()]
-        render_watchlist_buttons(items, choice, watch_group(labels[choice]["market"], labels[choice].get("asset_type", "stock")))
+    chart_col, side_col = st.columns([3.4, 1.9])
     with chart_col:
         fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
         fig.update_layout(height=CHART_HEIGHT, margin=dict(l=10, r=10, t=30, b=10))
@@ -705,6 +707,27 @@ def render_header() -> None:
             manage_dialog()
 
 
+def render_screening() -> None:
+    """스크리닝 탭: 핵심 가설(200일선 위 + 거래량 마름)로 찾은 종목과 근거.
+
+    결과 파일은 scripts/screen_core.py가 만듭니다. 근거가 약하므로 '참고 후보'로만 보여 줍니다.
+    """
+    path = ROOT / "reports" / "screener_core.csv"
+    st.markdown("**스크리닝 · 핵심 가설: 종가 > 200일선 + 거래량 마름**")
+    st.caption(
+        "조건은 두 가지뿐입니다. RSI·볼린저 위치·MACD는 종목의 현재 상태를 보여 줄 뿐 조건이 아닙니다. "
+        "과거 근거(t 1.46, 승률 45.8%)가 약하므로 추천이 아니라 확인할 후보 목록입니다."
+    )
+    if not path.exists():
+        st.info("스크리닝 결과가 없습니다. 터미널에서 `python scripts/screen_core.py`를 실행하세요.")
+        return
+    res = pd.read_csv(path, encoding="utf-8-sig")
+    base = res["유니버스 기준일"].iloc[0] if len(res) and "유니버스 기준일" in res.columns else "-"
+    st.write(f"유니버스 기준일 {base} · 해당 종목 {len(res)}개")
+    cols = [c for c in ["종목", "종가", "RSI(14)", "볼린저 위치(%B)", "MACD 상태", "표시"] if c in res.columns]
+    st.dataframe(res[cols], hide_index=True, use_container_width=True)
+
+
 def main() -> None:
     st.set_page_config(page_title="시그널 뷰어", layout="wide", initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
@@ -712,7 +735,11 @@ def main() -> None:
     st.caption(DISCLAIMER + " " + _universe_caption())
     render_market_bar()
     st.divider()
-    render_chart()
+    tab_chart, tab_screen = st.tabs(["차트", "스크리닝"])
+    with tab_chart:
+        render_chart()
+    with tab_screen:
+        render_screening()
 
 
 main()
