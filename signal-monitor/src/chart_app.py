@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 
 from src.analyst import fetch_analyst_raw, normalize_analyst, yahoo_symbol
@@ -128,13 +129,13 @@ def render_market_bar() -> None:
         "<style>.mk-wrap{display:flex;flex-wrap:nowrap;overflow-x:auto;align-items:stretch}"
         ".mk-group{display:flex;flex-direction:column;flex:1 1 0;min-width:0;padding:0 6px;border-left:1px solid var(--line,#e4e7ec)}"
         ".mk-group:first-child{border-left:0;padding-left:0}"
-        ".mk-gname{font-size:13px;font-weight:700;color:var(--muted,#667085);margin-bottom:3px;white-space:nowrap}"
+        ".mk-gname{font-size:15px;font-weight:700;color:var(--muted,#667085);margin-bottom:3px;white-space:nowrap}"
         ".mk-strip{display:flex;gap:0;flex:1}"
         ".mk-tile{flex:1 1 0;min-width:0;padding:2px 6px;border-right:1px solid var(--line,#e4e7ec)}"
         ".mk-tile:last-child{border-right:0}"
-        ".mk-name{font-size:12px;color:var(--muted,#667085);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
-        ".mk-val{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--fg,#101828);white-space:nowrap}"
-        ".mk-chg{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}</style>"
+        ".mk-name{font-size:14px;color:var(--muted,#667085);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+        ".mk-val{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--fg,#101828);white-space:nowrap}"
+        ".mk-chg{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}</style>"
         f"<div class='mk-wrap'>{''.join(groups_html)}</div>",
         unsafe_allow_html=True,
     )
@@ -338,7 +339,8 @@ def build_chart(
     display_days: int | None,
 ) -> go.Figure:
     view = _slice(df, display_days)
-    fig = go.Figure()
+    # 2단 구성: 위는 가격·볼린저 밴드, 아래는 RSI (보조지표는 조건이 아니라 상태 표시용)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.72, 0.28], vertical_spacing=0.04)
     fig.add_trace(
         go.Candlestick(
             x=view.index,
@@ -354,6 +356,17 @@ def build_chart(
     close = df["close"]
     fig.add_trace(go.Scatter(x=view.index, y=close.rolling(20).mean().loc[view.index], name="SMA20", line=dict(width=1)))
     fig.add_trace(go.Scatter(x=view.index, y=close.rolling(60).mean().loc[view.index], name="SMA60", line=dict(width=1)))
+    mid20 = close.rolling(20).mean()
+    sd20 = close.rolling(20).std()
+    for series, label in ((mid20 + 2 * sd20, "볼린저 상단"), (mid20 - 2 * sd20, "볼린저 하단")):
+        fig.add_trace(go.Scatter(x=view.index, y=series.loc[view.index], name=label,
+                                 line=dict(width=1, dash="dot", color="#98a2b3")))
+    rsi_series = rsi(close, 14)
+    fig.add_trace(go.Scatter(x=view.index, y=rsi_series.loc[view.index], name="RSI(14)",
+                             line=dict(width=1.5, color="#6a4c93")), row=2, col=1)
+    fig.add_hline(y=70, line_dash="dot", line_color="#d62728", row=2, col=1)
+    fig.add_hline(y=30, line_dash="dot", line_color="#1f77b4", row=2, col=1)
+    fig.update_yaxes(range=[0, 100], row=2, col=1)
 
     if sel_ids:
         results = {sid: res.signal_results[sid] for sid in sel_ids}
