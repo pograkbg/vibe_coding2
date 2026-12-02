@@ -158,7 +158,7 @@ CRITERIA = {
 }
 
 
-def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
+def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict, direction: str = "buy") -> None:
     """우측 패널 (시그널 통계): 현재 상태 요약, 시그널별 과거 통계, 애널리스트 참고 정보.
 
     종합 점수는 쓰지 않습니다 (가중치의 예측력이 검증되지 않았습니다).
@@ -191,7 +191,7 @@ def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
     st.markdown("**시그널별 과거 통계와 현재 근거**")
     horizon = full.horizons[-1]
     stats = full.stats[full.stats["horizon_days"] == horizon].copy()
-    stats = stats[stats["n"] > 0]
+    stats = stats[(stats["n"] > 0) & (stats["direction"] == direction)]
     if stats.empty:
         st.write("과거 발생 이력이 없습니다.")
     else:
@@ -577,7 +577,8 @@ def render_chart() -> None:
 
     settings = load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY)
     # 매도 시그널의 차트 표시는 3차 범위 (PRD v2 §8 FR-4). 1차에서는 매수 시그널만 노출
-    all_ids = [sid for sid in settings if REGISTRY[sid].direction == "buy"]
+    direction = _direction()
+    all_ids = [sid for sid in settings if REGISTRY[sid].direction == direction]
     default_ids = [sid for sid in all_ids if settings[sid].enabled]
     # 표시 시그널과 중복 강조 기준은 차트 위 팝오버에서 고릅니다 (사이드바 없이 한 화면 구성)
     with st.popover("표시 시그널 설정", use_container_width=False):
@@ -596,7 +597,7 @@ def render_chart() -> None:
         st.info("표시할 시그널을 1개 이상 선택하세요.")
         return
     try:
-        res = analyze_ticker(ticker, df, settings, window=window)
+        res = analyze_ticker(ticker, df, settings, window=window, sell_scope="all")
     except DataError as exc:
         st.error(str(exc))
         return
@@ -621,7 +622,7 @@ def render_chart() -> None:
         f"<div class='px-head'><span class='px-name'>{html.escape(ticker.name)}</span>"
         f"<span class='px-price'>{price_txt}</span>"
         f"<span class='px-chg' style='color:{chg_color}'>{chg_txt}</span>"
-        f"<span class='px-meta'>기준일 {df.index[-1].date()} · 중복 {res.snapshot['matched_count']}개 · "
+        f"<span class='px-meta'>기준일 {df.index[-1].date()} · 중복 {res.snapshot['matched_count' if direction == 'buy' else 'sell_matched_count']}개 · "
         f"데이터 {status}</span></div>",
         unsafe_allow_html=True,
     )
@@ -638,7 +639,7 @@ def render_chart() -> None:
     with side_col:
         tab_score, tab_news = st.tabs(["시그널 통계", "뉴스"])
         with tab_score:
-            render_side_panel(ticker, df, load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY))
+            render_side_panel(ticker, df, load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY), direction)
         with tab_news:
             render_news(ticker)
 
@@ -683,10 +684,18 @@ def manage_dialog() -> None:
     render_manage()
 
 
+def _direction() -> str:
+    """현재 방향: 'buy' 또는 'sell' (상단 토글)."""
+    return "sell" if st.session_state.get("sig_dir") == "매도" else "buy"
+
+
 def render_header() -> None:
-    title_col, refresh_col, manage_col = st.columns([7, 1.4, 1.6])
+    title_col, dir_col, refresh_col, manage_col = st.columns([5, 2.2, 1.4, 1.6])
     with title_col:
-        st.markdown("### 매수 시그널 뷰어")
+        st.markdown("### 시그널 뷰어")
+    with dir_col:
+        # 토글: 매수 시그널 / 매도 시그널 (차트 마커, 통계, 현재 근거가 함께 바뀜)
+        st.segmented_control("방향", ["매수", "매도"], default="매수", key="sig_dir", label_visibility="collapsed")
     with refresh_col:
         if st.button("새로고침", use_container_width=True):
             st.cache_data.clear()  # 시세, 지표, 뉴스 캐시를 모두 비우고 다시 가져옵니다
@@ -697,7 +706,7 @@ def render_header() -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="매수 시그널 뷰어", layout="wide", initial_sidebar_state="collapsed")
+    st.set_page_config(page_title="시그널 뷰어", layout="wide", initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
     render_header()
     st.caption(DISCLAIMER + " " + _universe_caption())
