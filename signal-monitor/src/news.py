@@ -84,6 +84,46 @@ def format_ago(published: datetime | None, now: datetime | None = None) -> str:
     return f"{int(seconds // 86400)}일 전"
 
 
+def is_korean(text: str) -> bool:
+    """한글 음절이 하나라도 있으면 이미 한국어 제목으로 봅니다 (번역하지 않음)."""
+    return any("가" <= ch <= "힣" for ch in text)
+
+
+def _free_translate(text: str) -> str:
+    """무료 번역 (MyMemory, deep-translator 경유). 일일 사용량 제한이 있고 비공식 경로입니다."""
+    from deep_translator import MyMemoryTranslator
+
+    return MyMemoryTranslator(source="en-GB", target="ko-KR").translate(text)
+
+
+def translate_titles(titles: list[str], translate=None, pause: float = 0.3) -> list[str]:
+    """제목을 한국어로 번역합니다. 한글이거나 번역에 실패하면 원문을 그대로 둡니다.
+
+    번역 서비스가 한 번이라도 실패하면, 같은 배치의 나머지 제목은 더 요청하지 않고 원문을 씁니다
+    (실패할 때마다 재시도하면 요청만 쌓이기 때문입니다). 성공한 호출 사이에는 pause초를 둡니다.
+    """
+    import time
+
+    translate = translate or _free_translate
+    out: list[str] = []
+    service_ok = True
+    for title in titles:
+        if not title or is_korean(title) or not service_ok:
+            out.append(title)
+            continue
+        try:
+            translated = translate(title)
+            out.append(translated or title)
+        except Exception as exc:  # 번역 실패가 뉴스 표시를 막지 않도록 원문으로 대체
+            logger.warning("뉴스 번역 실패, 이번 배치는 원문 사용: %s", exc)
+            out.append(title)
+            service_ok = False
+            continue
+        if pause > 0:
+            time.sleep(pause)
+    return out
+
+
 def fetch_news(symbols: list[str]) -> list[dict[str, Any]]:
     """여러 심볼의 뉴스를 모아 정규화합니다. 실패한 심볼은 건너뜁니다."""
     import yfinance as yf

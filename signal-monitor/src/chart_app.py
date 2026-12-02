@@ -25,15 +25,14 @@ from src.collectors import fetch_ohlcv
 from src.collectors.base import DataError
 from src.config import CONFIG_DIR, ConfigError, Ticker, load_signal_settings, load_watchlist
 from src.market_overview import (
-    DIRECTION_STYLE,
     INDICATORS,
     build_overview,
-    direction,
     fetch_index_closes,
     fetch_overview,
-    format_value,
+    group_table_html,
 )
-from src.news import fetch_news, format_ago
+from src.news import fetch_news, format_ago, translate_titles
+from src.stock_search import fetch_kr_listing, search_kr
 from src.pipeline import analyze_ticker
 from src.scoring import analyst_part, composite, index_symbol, market_part, technical_part
 from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW, confluence
@@ -87,17 +86,6 @@ def load_index(market: str) -> pd.Series | None:
     return fetch_index_closes(index_symbol(market))
 
 
-def _indicator_html(row: dict) -> str:
-    """시장 지표 한 항목: 이름, 값, 방향(▲ 상승 / ─ 보합 / ▼ 하락)과 등락률."""
-    value = html.escape(format_value(row["value"], row["kind"]))
-    d = direction(row["change_pct"])
-    arrow, word, color = DIRECTION_STYLE[d]
-    tag = ""
-    if d != "none":
-        tag = f" <span style='color:{color};font-weight:600'>{arrow} {word} {row['change_pct']:+.2f}%</span>"
-    return f"{html.escape(row['label'])} <b>{value}</b>{tag}"
-
-
 def render_market_bar() -> None:
     """상단 시장 개요 (얇은 띠): 기준 시점과 조회 시각을 함께 표시합니다."""
     cached = load_market_quotes()
@@ -108,14 +96,11 @@ def render_market_bar() -> None:
         f"**시장 개요** · 기준일 **{as_of}** · 조회 {cached['fetched_at']} · "
         "Yahoo Finance 기준, 지연될 수 있는 참고 자료"
     )
+    # 인베스팅닷컴 스타일: 그룹마다 작은 표 (항목, 현재가, 등락, 등락률)
     cols = st.columns(len(MARKET_GROUPS))
     for col, (group, rows) in zip(cols, build_overview(quotes).items()):
         with col:
-            items = []
-            for row in rows:
-                items.append(_indicator_html(row))
-            # 그룹당 두 줄(제목, 항목 목록)로 줄여 한 화면에 차트가 들어가도록 합니다
-            st.markdown(f"**{group}**  \n" + " &nbsp;·&nbsp; ".join(items), unsafe_allow_html=True)
+            st.markdown(group_table_html(group, rows), unsafe_allow_html=True)
 
 
 def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
@@ -175,6 +160,18 @@ def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
     st.caption("가중치와 배점은 임의로 정한 값입니다. 검증 전까지 참고용으로만 보세요.")
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_kr_listing() -> pd.DataFrame:
+    """국내 상장법인 목록 (하루 캐시)."""
+    return fetch_kr_listing()
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def translate_titles_cached(titles: tuple[str, ...]) -> tuple[str, ...]:
+    """뉴스 제목 묶음 번역 (15분 캐시). 같은 목록이면 다시 번역하지 않습니다."""
+    return tuple(translate_titles(list(titles)))
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def load_news(symbols: tuple[str, ...]) -> list[dict]:
     """종목 뉴스와 시장 지수 뉴스 (10분 캐시)."""
@@ -195,9 +192,10 @@ def render_news(ticker: Ticker) -> None:
         if not items:
             st.caption("표시할 뉴스가 없습니다.")
             return
+        titles_ko = translate_titles_cached(tuple(n["title"] for n in items))
         cards = []
-        for n in items:
-            title = html.escape(n["title"])
+        for n, title_ko_raw in zip(items, titles_ko):
+            title = html.escape(title_ko_raw)
             link = _safe_link(n["url"])
             publisher = html.escape(n["publisher"])
             ago = format_ago(n["published"])
@@ -363,19 +361,33 @@ def build_chart(
 
 def render_manage() -> None:
     st.subheader("종목 추가")
-    st.caption("추가하기 전에 시세를 한 번 조회해서, 데이터가 없는 종목은 등록되지 않습니다.")
-    with st.form("add_ticker", clear_on_submit=True):
-        c1, c2 = st.columns(2)
-        market = c1.selectbox("시장", ["US", "KR"], format_func=lambda m: MARKET_LABEL[m])
-        code = c2.text_input("종목 코드", placeholder="예: AAPL, 005930")
-        c3, c4 = st.columns(2)
-        name = c3.text_input("표시 이름 (선택)")
-        target = c4.number_input("목표 매수가 (선택, 0이면 없음)", min_value=0.0, value=0.0, step=1.0)
-        submitted = st.form_submit_button("검증 후 추가")
+    st.caption("국내는 회사명 또는 종목코드로 검색해서 고르세요. 미국은 티커를 입력합니다. 추가 전에 시세를 한 번 확인합니다.")
+    c1, c2 = st.columns([1, 3])
+    market = c1.selectbox("시장", ["KR", "US"], format_func=lambda m: MARKET_LABEL[m], key="add_market")
+    query = c2.text_input("종목명 또는 코드", placeholder="예: 제주반도체, 005930, AAPL", key="add_query")
+
+    code, name = "", ""
+    if market == "KR":
+        if query.strip():
+            hits = search_kr(query, load_kr_listing())
+            if not hits:
+                st.info("검색 결과가 없습니다. 이름을 줄여서 다시 입력해 보세요.")
+            else:
+                labels = [f"{h['name']} ({h['code']}) · {h['market']}" for h in hits]
+                picked = st.selectbox("검색 결과에서 고르세요", labels, key="add_pick")
+                hit = hits[labels.index(picked)]
+                code, name = hit["code"], hit["name"]
+    else:
+        code = query.strip().upper()
+
+    c3, c4 = st.columns(2)
+    display_name = c3.text_input("표시 이름", value=name, key=f"add_name_{code}")
+    target = c4.number_input("목표 매수가 (선택, 0이면 없음)", min_value=0.0, value=0.0, step=1.0, key="add_target")
+    submitted = st.button("검증 후 추가", type="primary", disabled=not code)
 
     if submitted:
         try:
-            candidate = make_ticker(market, code.strip(), name.strip(), target or None)
+            candidate = make_ticker(market, code, display_name.strip() or name, target or None)
             with st.spinner(f"{candidate.ticker} 시세 확인 중..."):
                 df = load_prices(candidate.market, candidate.ticker)
             add_ticker(WATCHLIST_PATH, candidate)
@@ -573,7 +585,7 @@ def render_chart() -> None:
 
 CSS = """
 <style>
-.block-container {padding-top: 1rem; padding-bottom: 0.5rem;}
+.block-container {padding-top: 4rem; padding-bottom: 0.5rem;}
 h3 {margin: 0 !important; padding: 0 !important;}
 div[data-testid="stVerticalBlock"] {gap: 0.6rem;}
 </style>

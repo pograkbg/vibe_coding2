@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 from typing import Any
 
@@ -41,6 +42,7 @@ def quote_from_closes(closes: pd.Series) -> dict[str, Any] | None:
         return None
     return {
         "price": last,
+        "change": last - prev,
         "change_pct": (last / prev - 1) * 100,
         "as_of": pd.Timestamp(closes.index[-1]).date(),
     }
@@ -90,6 +92,7 @@ def build_overview(quotes: dict[str, dict[str, Any] | None]) -> dict[str, list[d
                 "symbol": symbol,
                 "kind": kind,
                 "value": q["price"] if q else None,
+                "change": q.get("change") if q else None,
                 "change_pct": q["change_pct"] if q else None,
             }
         )
@@ -116,6 +119,49 @@ def direction(change_pct: float | None, threshold: float = FLAT_THRESHOLD_PCT) -
     if change_pct < -threshold:
         return "down"
     return "flat"
+
+
+def _fmt_change(change: float | None, kind: str) -> str:
+    """등락폭: 금리는 %p, 나머지는 값 그대로. 부호를 붙입니다."""
+    if change is None:
+        return "-"
+    if kind == "pct":
+        return f"{change:+.2f}%p"
+    if kind == "krw":
+        return f"{change:+,.1f}"
+    return f"{change:+,.2f}"
+
+
+def group_table_html(group: str, rows: list[dict[str, Any]]) -> str:
+    """인베스팅닷컴 스타일의 그룹 표: 항목 / 현재가 / 등락 / 등락률 / 방향.
+
+    상승은 빨강, 하락은 파랑, 보합은 회색입니다 (국내 관례).
+    """
+    head = (
+        "<tr style='background:#f2f4f7;color:#475467;font-size:11px;'>"
+        "<th align='left' style='padding:4px 6px;'>항목</th>"
+        "<th align='right' style='padding:4px 6px;'>현재가</th>"
+        "<th align='right' style='padding:4px 6px;'>등락</th>"
+        "<th align='right' style='padding:4px 6px;'>등락률</th></tr>"
+    )
+    body = []
+    for row in rows:
+        d = direction(row["change_pct"])
+        arrow, word, color = DIRECTION_STYLE[d]
+        pct = f"{row['change_pct']:+.2f}%" if row["change_pct"] is not None else "-"
+        body.append(
+            "<tr style='border-bottom:1px solid #eaecf0;'>"
+            f"<td style='padding:4px 6px;'>{html.escape(row['label'])}</td>"
+            f"<td align='right' style='padding:4px 6px;font-weight:600;'>{html.escape(format_value(row['value'], row['kind']))}</td>"
+            f"<td align='right' style='padding:4px 6px;color:{color};'>{html.escape(_fmt_change(row.get('change'), row['kind']))}</td>"
+            f"<td align='right' style='padding:4px 6px;color:{color};font-weight:600;'>"
+            f"{arrow} {html.escape(pct)}</td></tr>"
+        )
+    return (
+        f"<div style='font-size:13px;font-weight:700;margin:2px 0 4px 0;'>{html.escape(group)}</div>"
+        "<table style='width:100%;border-collapse:collapse;font-size:12px;'>"
+        f"<thead>{head}</thead><tbody>{''.join(body)}</tbody></table>"
+    )
 
 
 def format_value(value: float | None, kind: str) -> str:
