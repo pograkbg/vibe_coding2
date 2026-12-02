@@ -30,6 +30,7 @@ from src.market_overview import (
     fetch_index_closes,
     fetch_overview,
     group_table_html,
+    quote_from_closes,
 )
 from src.news import fetch_news, format_ago, translate_titles
 from src.stock_search import fetch_kr_listing, fetch_us_listing, search_kr, search_us
@@ -44,8 +45,8 @@ MARKER_COLORS = ["#e4572e", "#17bebb", "#76b041", "#ffc914", "#6a4c93", "#f15bb5
 MARKET_LABEL = {"US": "미국", "KR": "국내"}
 DATA_START = date(1990, 1, 1)  # 전체 기간 조회를 위해 가능한 한 길게 받습니다 (캐시됨)
 MARKET_GROUPS = list(dict.fromkeys(group for group, _, _, _ in INDICATORS))  # 시장 개요 그룹 순서
-FRAME_HEIGHT = 480  # 차트와 우측 패널의 고정 높이(px). 시장 개요와 함께 한 화면에 들어가도록 잡은 값
-CHART_HEIGHT = 440  # 프레임 안의 차트 높이 (프레임보다 작아야 스크롤 없이 보임)
+FRAME_HEIGHT = 520  # 관심종목 목록 프레임 높이(px)
+CHART_HEIGHT = 520  # 차트 높이(px)
 
 # 기간 라벨 -> 일수 (None이면 전체)
 PERIODS: dict[str, int | None] = {"3개월": 92, "6개월": 183, "1년": 365, "2년": 730, "5년": 1825, "전체": None}
@@ -507,7 +508,8 @@ def render_chart() -> None:
     # 매도 시그널의 차트 표시는 3차 범위 (PRD v2 §8 FR-4). 1차에서는 매수 시그널만 노출
     all_ids = [sid for sid in settings if REGISTRY[sid].direction == "buy"]
     default_ids = [sid for sid in all_ids if settings[sid].enabled]
-    with st.sidebar:
+    # 표시 시그널과 중복 강조 기준은 차트 위 팝오버에서 고릅니다 (사이드바 없이 한 화면 구성)
+    with st.popover("표시 시그널 설정", use_container_width=False):
         sel_ids = st.multiselect("표시할 시그널", all_ids, default=default_ids, format_func=lambda s: REGISTRY[s].name)
         min_n = st.number_input("중복 강조 기준 (최소 개수)", min_value=1, max_value=max(len(sel_ids), 1), value=min(2, max(len(sel_ids), 1)))
 
@@ -531,77 +533,99 @@ def render_chart() -> None:
     names = {sid: REGISTRY[sid].name for sid in REGISTRY}
     families = {sid: settings[sid].family for sid in sel_ids}
 
+    # 종목 헤더: 종목명, 현재가, 등락을 크게 보여 줍니다 (전문 주식 화면의 시세 헤더)
     price = df["close"].iloc[-1]
     price_txt = f"{price:,.2f}" if ticker.market == "US" else f"{price:,.0f}"
+    q = quote_from_closes(df["close"])
+    if q:
+        up = q["change"] > 0
+        down = q["change"] < 0
+        chg_color = "#d62728" if up else "#1f77b4" if down else "#667085"
+        chg_txt = f"{q['change']:+,.2f} ({q['change_pct']:+.2f}%)"
+    else:
+        chg_color, chg_txt = "#667085", ""
     status = "지연" if res.stale else "정상"
     st.markdown(
-        f"**{ticker.name}** · 현재가 **{price_txt}** · 기준일 {df.index[-1].date()} · "
-        f"중복 {res.snapshot['family_count']} / {res.snapshot['matched_count']} · 데이터 {status}"
+        f"<div class='px-head'><span class='px-name'>{html.escape(ticker.name)}</span>"
+        f"<span class='px-price'>{price_txt}</span>"
+        f"<span class='px-chg' style='color:{chg_color}'>{chg_txt}</span>"
+        f"<span class='px-meta'>기준일 {df.index[-1].date()} · 중복 {res.snapshot['family_count']} / "
+        f"{res.snapshot['matched_count']} · 데이터 {status}</span></div>",
+        unsafe_allow_html=True,
     )
 
-    # 차트와 우측 패널을 고정 높이 프레임으로 나눠 한 화면에서 함께 봅니다. 각 프레임 안에서만 스크롤됩니다.
-    list_col, chart_col, side_col = st.columns([1.3, 3, 2])
+    # 3열 구성: 왼쪽 관심종목, 가운데 차트, 오른쪽 분석 탭 (종합평가 · 뉴스)
+    list_col, chart_col, side_col = st.columns([1.1, 3.2, 1.9])
     with list_col:
         items = [(label, t["market"]) for label, t in labels.items()]
         render_watchlist_buttons(items, choice, labels[choice]["market"])
     with chart_col:
-        with st.container(height=FRAME_HEIGHT, border=True):
-            fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
-            fig.update_layout(height=CHART_HEIGHT)
-            st.plotly_chart(fig, use_container_width=True)
+        fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
+        fig.update_layout(height=CHART_HEIGHT, margin=dict(l=10, r=10, t=30, b=10))
+        st.plotly_chart(fig, use_container_width=True)
     with side_col:
-        with st.container(height=FRAME_HEIGHT, border=True):
+        tab_score, tab_news = st.tabs(["종합평가", "뉴스"])
+        with tab_score:
             render_side_panel(ticker, df, load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY))
+        with tab_news:
+            render_news(ticker)
 
-    render_news(ticker)
+    # 하단: 시그널 이력과 사후 통계를 탭으로 나눠 한 화면에서 전환해 봅니다
+    tab_hist, tab_stat = st.tabs([f"시그널 이력 ({display_label})", f"사후 수익률 통계 ({stats_label})"])
+    with tab_hist:
+        view_df = _slice(df, display_days)
+        view_start = view_df.index[0]
+        rows = []
+        for sid in sel_ids:
+            r = res.signal_results[sid]
+            t = r["triggered"]
+            for d in t[t & (t.index >= view_start)].index:
+                rows.append({"날짜": d.date(), "시그널": names[sid], "패밀리": settings[sid].family, "근거": r["note"].loc[d]})
+        if rows:
+            hist = pd.DataFrame(rows).sort_values("날짜", ascending=False)
+            st.dataframe(hist, use_container_width=True, hide_index=True)
+        else:
+            st.write("표시 기간에 발생한 시그널이 없습니다.")
 
-    view_df = _slice(df, display_days)
-    st.subheader(f"시그널 발생 이력 (표시 기간: {display_label})")
-    view_start = view_df.index[0]
-    rows = []
-    for sid in sel_ids:
-        r = res.signal_results[sid]
-        t = r["triggered"]
-        for d in t[t & (t.index >= view_start)].index:
-            rows.append({"날짜": d.date(), "시그널": names[sid], "패밀리": settings[sid].family, "근거": r["note"].loc[d]})
-    if rows:
-        hist = pd.DataFrame(rows).sort_values("날짜", ascending=False)
-        st.dataframe(hist, use_container_width=True, hide_index=True)
-    else:
-        st.write("표시 기간에 발생한 시그널이 없습니다.")
-
-    stats_df = _slice(df, stats_days)
-    stats_results = {sid: res.signal_results[sid].loc[stats_df.index] for sid in sel_ids}
-    stats = stats_table(stats_df, stats_results)
-    st.subheader(f"사후 수익률 통계 (통계 기간: {stats_label}, 종가 기준)")
-    stats = stats.copy()
-    stats["시그널"] = stats["signal_id"].map(names)
-    stats = stats.rename(
-        columns={
-            "horizon_days": "보유 거래일",
-            "n": "발생 횟수",
-            "mean_pct": "평균 수익률(%)",
-            "median_pct": "중앙값(%)",
-            "win_rate_pct": "승률(%)",
-            "baseline_win_rate_pct": "기준선 승률(%)",
-            "win_rate_diff_pp": "차이(%p)",
-            "small_sample": "표본 부족",
-        }
-    )
-    cols = ["시그널", "보유 거래일", "발생 횟수", "승률(%)", "기준선 승률(%)", "차이(%p)", "평균 수익률(%)", "중앙값(%)", "표본 부족"]
-    st.dataframe(stats[cols].round(2), use_container_width=True, hide_index=True)
-    st.caption(
-        "기준선 승률은 같은 종목의 해당 통계 기간 전체 날짜에서 보유 기간 뒤 상승한 비율입니다. "
-        "차이가 0보다 커야 시그널이 확률을 높인다고 볼 수 있습니다. "
-        "표본 부족(30건 미만)은 참고용이며, 체결 비용과 슬리피지는 반영하지 않았습니다."
-    )
+    with tab_stat:
+        stats_df = _slice(df, stats_days)
+        stats_results = {sid: res.signal_results[sid].loc[stats_df.index] for sid in sel_ids}
+        stats = stats_table(stats_df, stats_results)
+        stats = stats.copy()
+        stats["시그널"] = stats["signal_id"].map(names)
+        stats = stats.rename(
+            columns={
+                "horizon_days": "보유 거래일",
+                "n": "발생 횟수",
+                "mean_pct": "평균 수익률(%)",
+                "median_pct": "중앙값(%)",
+                "win_rate_pct": "승률(%)",
+                "baseline_win_rate_pct": "기준선 승률(%)",
+                "win_rate_diff_pp": "차이(%p)",
+                "small_sample": "표본 부족",
+            }
+        )
+        cols = ["시그널", "보유 거래일", "발생 횟수", "승률(%)", "기준선 승률(%)", "차이(%p)", "평균 수익률(%)", "중앙값(%)", "표본 부족"]
+        st.dataframe(stats[cols].round(2), use_container_width=True, hide_index=True)
+        st.caption(
+            "기준선 승률은 같은 종목의 해당 통계 기간 전체 날짜에서 보유 기간 뒤 상승한 비율입니다. "
+            "차이가 0보다 커야 시그널이 확률을 높인다고 볼 수 있습니다. "
+            "표본 부족(30건 미만)은 참고용이며, 체결 비용과 슬리피지는 반영하지 않았습니다."
+        )
 
 
 CSS = """
 <style>
-.block-container {padding-top: 4rem; padding-bottom: 0.5rem;}
+.block-container {padding-top: 4rem; padding-bottom: 1rem; max-width: 1600px;}
 h3 {margin: 0 !important; padding: 0 !important;}
-div[data-testid="stVerticalBlock"] {gap: 0.6rem;}
+div[data-testid="stVerticalBlock"] {gap: 0.5rem;}
+.px-head {display:flex; flex-wrap:wrap; align-items:baseline; gap:12px; padding:6px 2px 10px 2px;
+          border-bottom:1px solid #e4e7ec; margin-bottom:8px;}
+.px-name {font-size:20px; font-weight:800; color:#101828;}
+.px-price {font-size:26px; font-weight:800; color:#101828; font-variant-numeric: tabular-nums;}
+.px-chg {font-size:15px; font-weight:700; font-variant-numeric: tabular-nums;}
+.px-meta {font-size:12px; color:#667085; margin-left:auto;}
+button[data-baseweb="tab"] {font-weight:600;}
 </style>
 """
 
@@ -626,7 +650,7 @@ def render_header() -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="매수 시그널 뷰어", layout="wide")
+    st.set_page_config(page_title="매수 시그널 뷰어", layout="wide", initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
     render_header()
     st.caption(DISCLAIMER)
