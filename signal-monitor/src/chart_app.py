@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -23,7 +23,7 @@ from src.backtest_stats import stats_table
 from src.collectors import fetch_ohlcv
 from src.collectors.base import DataError
 from src.config import CONFIG_DIR, ConfigError, Ticker, load_signal_settings, load_watchlist
-from src.market_overview import build_overview, fetch_index_closes, fetch_overview, format_value
+from src.market_overview import INDICATORS, build_overview, fetch_index_closes, fetch_overview, format_value
 from src.pipeline import analyze_ticker
 from src.scoring import analyst_part, composite, index_symbol, market_part, technical_part
 from src.signals.aggregate import MAX_WINDOW, MIN_WINDOW, confluence
@@ -34,6 +34,9 @@ DISCLAIMER = "본 화면은 기술적 분석 참고 자료이며 투자 권유�
 MARKER_COLORS = ["#e4572e", "#17bebb", "#76b041", "#ffc914", "#6a4c93", "#f15bb5", "#00bbf9"]
 MARKET_LABEL = {"US": "미국", "KR": "국내"}
 DATA_START = date(1990, 1, 1)  # 전체 기간 조회를 위해 가능한 한 길게 받습니다 (캐시됨)
+MARKET_GROUPS = list(dict.fromkeys(group for group, _, _, _ in INDICATORS))  # 시장 개요 그룹 순서
+FRAME_HEIGHT = 480  # 차트와 우측 패널의 고정 높이(px). 시장 개요와 함께 한 화면에 들어가도록 잡은 값
+CHART_HEIGHT = 440  # 프레임 안의 차트 높이 (프레임보다 작아야 스크롤 없이 보임)
 
 # 기간 라벨 -> 일수 (None이면 전체)
 PERIODS: dict[str, int | None] = {"3개월": 92, "6개월": 183, "1년": 365, "2년": 730, "5년": 1825, "전체": None}
@@ -59,8 +62,8 @@ def load_tickers() -> list[dict]:
 
 @st.cache_data(ttl=300, show_spinner=False)
 def load_market_quotes() -> dict:
-    """상단 시장 지표 시세 (5분 캐시). 항목별 실패는 None으로 들어옵니다."""
-    return fetch_overview()
+    """상단 시장 지표 시세 (5분 캐시). 항목별 실패는 None으로 들어옵니다. 조회 시각을 함께 저장합니다."""
+    return {"quotes": fetch_overview(), "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M")}
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -75,17 +78,25 @@ def load_index(market: str) -> pd.Series | None:
 
 
 def render_market_bar() -> None:
-    """상단 시장 개요: 유가, 금리, 환율, 주요 선물."""
-    overview = build_overview(load_market_quotes())
-    st.subheader("시장 개요")
-    cols = st.columns(len(overview))
-    for col, (group, rows) in zip(cols, overview.items()):
+    """상단 시장 개요 (얇은 띠): 기준 시점과 조회 시각을 함께 표시합니다."""
+    cached = load_market_quotes()
+    quotes = cached["quotes"]
+    dates = [q["as_of"] for q in quotes.values() if q]
+    as_of = max(dates).isoformat() if dates else "확인 불가"
+    st.markdown(
+        f"**시장 개요** · 기준일 **{as_of}** · 조회 {cached['fetched_at']} · "
+        "Yahoo Finance 기준, 지연될 수 있는 참고 자료"
+    )
+    cols = st.columns(len(MARKET_GROUPS))
+    for col, (group, rows) in zip(cols, build_overview(quotes).items()):
         with col:
-            st.markdown(f"**{group}**")
+            items = []
             for row in rows:
-                delta = f"{row['change_pct']:+.2f}%" if row["change_pct"] is not None else None
-                st.metric(row["label"], format_value(row["value"], row["kind"]), delta=delta)
-    st.caption("Yahoo Finance 기준이며 지연될 수 있습니다. 참고용입니다.")
+                value = format_value(row["value"], row["kind"])
+                chg = f" {row['change_pct']:+.2f}%" if row["change_pct"] is not None else ""
+                items.append(f"{row['label']} {value}{chg}")
+            # 그룹당 두 줄(제목, 항목 목록)로 줄여 한 화면에 차트가 들어가도록 합니다
+            st.markdown(f"**{group}**  \n" + " · ".join(items))
 
 
 def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
@@ -382,18 +393,24 @@ def render_chart() -> None:
     names = {sid: REGISTRY[sid].name for sid in REGISTRY}
     families = {sid: settings[sid].family for sid in sel_ids}
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("현재가", f"{df['close'].iloc[-1]:,.2f}" if ticker.market == "US" else f"{df['close'].iloc[-1]:,.0f}")
-    c2.metric("기준일", str(df.index[-1].date()))
-    c3.metric("중복 (패밀리 / 시그널)", f"{res.snapshot['family_count']} / {res.snapshot['matched_count']}")
-    c4.metric("데이터 상태", "지연" if res.stale else "정상")
+    price = df["close"].iloc[-1]
+    price_txt = f"{price:,.2f}" if ticker.market == "US" else f"{price:,.0f}"
+    status = "지연" if res.stale else "정상"
+    st.markdown(
+        f"**{ticker.name}** · 현재가 **{price_txt}** · 기준일 {df.index[-1].date()} · "
+        f"중복 {res.snapshot['family_count']} / {res.snapshot['matched_count']} · 데이터 {status}"
+    )
 
+    # 차트와 우측 패널을 고정 높이 프레임으로 나눠 한 화면에서 함께 봅니다. 각 프레임 안에서만 스크롤됩니다.
     chart_col, side_col = st.columns([3, 2])
     with chart_col:
-        fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(height=FRAME_HEIGHT, border=True):
+            fig = build_chart(df, res, names, families, sel_ids, window, int(min_n), mode, display_days)
+            fig.update_layout(height=CHART_HEIGHT)
+            st.plotly_chart(fig, use_container_width=True)
     with side_col:
-        render_side_panel(ticker, df, load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY))
+        with st.container(height=FRAME_HEIGHT, border=True):
+            render_side_panel(ticker, df, load_signal_settings(CONFIG_DIR / "signals.json", REGISTRY))
 
     view_df = _slice(df, display_days)
     st.subheader(f"시그널 발생 이력 (표시 기간: {display_label})")
@@ -439,7 +456,7 @@ def render_chart() -> None:
 
 def main() -> None:
     st.set_page_config(page_title="매수 시그널 뷰어", layout="wide")
-    st.title("매수 시그널 뷰어")
+    st.markdown("### 매수 시그널 뷰어")
     st.caption(DISCLAIMER)
     render_market_bar()
 
