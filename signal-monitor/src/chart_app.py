@@ -121,18 +121,20 @@ def render_market_bar() -> None:
     for group, rows in build_overview(quotes).items():
         tiles = "".join(indicator_tile_html(row) for row in rows)
         groups_html.append(
-            f"<div class='mk-group'><div class='mk-gname'>{html.escape(group)}</div>"
+            f"<div class='mk-group' style='flex-grow:{len(rows)}'><div class='mk-gname'>{html.escape(group)}</div>"
             f"<div class='mk-strip'>{tiles}</div></div>"
         )
     st.markdown(
-        "<style>.mk-wrap{display:flex;flex-wrap:wrap;gap:16px 28px}"
-        ".mk-group{flex:1 1 320px;min-width:0}"
-        ".mk-gname{font-size:13px;font-weight:700;color:var(--muted,#667085);margin-bottom:6px}"
-        ".mk-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}"
-        ".mk-tile{border:1px solid var(--line,#e4e7ec);border-radius:10px;padding:8px 10px;background:var(--card,#fff)}"
-        ".mk-name{font-size:12px;color:var(--muted,#667085)}"
-        ".mk-val{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--fg,#101828)}"
-        ".mk-chg{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}</style>"
+        "<style>.mk-wrap{display:flex;flex-wrap:nowrap;overflow-x:auto;align-items:stretch}"
+        ".mk-group{display:flex;flex-direction:column;flex:1 1 0;min-width:0;padding:0 6px;border-left:1px solid var(--line,#e4e7ec)}"
+        ".mk-group:first-child{border-left:0;padding-left:0}"
+        ".mk-gname{font-size:13px;font-weight:700;color:var(--muted,#667085);margin-bottom:3px;white-space:nowrap}"
+        ".mk-strip{display:flex;gap:0;flex:1}"
+        ".mk-tile{flex:1 1 0;min-width:0;padding:2px 6px;border-right:1px solid var(--line,#e4e7ec)}"
+        ".mk-tile:last-child{border-right:0}"
+        ".mk-name{font-size:12px;color:var(--muted,#667085);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+        ".mk-val{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--fg,#101828);white-space:nowrap}"
+        ".mk-chg{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}</style>"
         f"<div class='mk-wrap'>{''.join(groups_html)}</div>",
         unsafe_allow_html=True,
     )

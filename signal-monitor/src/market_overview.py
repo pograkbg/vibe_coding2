@@ -135,10 +135,7 @@ def indicator_tile_html(row: dict[str, Any]) -> str:
     d = direction(row["change_pct"])
     _, _, color = DIRECTION_STYLE[d]
     value = html.escape(format_value(row["value"], row["kind"]))
-    if row["change_pct"] is None:
-        chg = "-"
-    else:
-        chg = f"{html.escape(_fmt_change(row.get('change'), row['kind']))} ({row['change_pct']:+.2f}%)"
+    chg = "-" if row["change_pct"] is None else f"{row['change_pct']:+.2f}%"  # 칸을 좁게: 등락률만 표시
     return (
         "<div class='mk-tile'>"
         f"<div class='mk-name'>{html.escape(row['label'])}</div>"
