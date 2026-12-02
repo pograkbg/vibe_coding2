@@ -124,8 +124,8 @@ def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
     last_rsi = rsi(df["close"].astype(float), 14).dropna()
     rsi_txt = f"{last_rsi.iloc[-1]:.1f}" if len(last_rsi) else "-"
     st.write(
-        f"- 오늘 발생한 매수 시그널: {snap['matched_count']}개 (패밀리 {snap['family_count']}개)\n"
-        f"- 오늘 발생한 매도 시그널: {snap['sell_matched_count']}개 (패밀리 {snap['sell_family_count']}개)\n"
+        f"- 오늘 발생한 매수 시그널: {snap['matched_count']}개\n"
+        f"- 오늘 발생한 매도 시그널: {snap['sell_matched_count']}개\n"
         f"- 종가 {price:,.2f}, RSI(14) {rsi_txt}"
     )
 
@@ -502,11 +502,11 @@ def render_chart() -> None:
     choice = st.session_state["ticker_choice"]
 
     # 상단 툴바: 차트 표시 기간, 통계 기간, 중복 판정 설정
-    tb1, tb2, tb3, tb4 = st.columns([1.2, 1.2, 1.6, 2.2])
+    tb1, tb2, tb3 = st.columns([1.2, 1.2, 2.0])
     display_label = tb1.selectbox("차트 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
     stats_label = tb2.selectbox("통계 기간", period_labels, index=period_labels.index(DEFAULT_STATS))
     window = tb3.slider("중복 판정 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
-    mode = tb4.radio("중복 집계 기준", ["패밀리", "시그널"], horizontal=True)
+    mode = "시그널"  # 중복은 발생한 시그널 개수로 셉니다 (패밀리 집계 개념은 화면에서 제외)
 
     display_days = PERIODS[display_label]
     stats_days = PERIODS[stats_label]
@@ -566,8 +566,8 @@ def render_chart() -> None:
         f"<div class='px-head'><span class='px-name'>{html.escape(ticker.name)}</span>"
         f"<span class='px-price'>{price_txt}</span>"
         f"<span class='px-chg' style='color:{chg_color}'>{chg_txt}</span>"
-        f"<span class='px-meta'>기준일 {df.index[-1].date()} · 중복 {res.snapshot['family_count']} / "
-        f"{res.snapshot['matched_count']} · 데이터 {status}</span></div>",
+        f"<span class='px-meta'>기준일 {df.index[-1].date()} · 중복 {res.snapshot['matched_count']}개 · "
+        f"데이터 {status}</span></div>",
         unsafe_allow_html=True,
     )
 
