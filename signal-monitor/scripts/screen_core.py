@@ -39,29 +39,67 @@ def describe(df: pd.DataFrame) -> dict:
     pct_b = (c - (sma20 - 2 * std20)) / (4 * std20)
     macd = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
     sig = macd.ewm(span=9, adjust=False).mean()
+    r = float(rsi.iloc[-1])
+    b = float(pct_b.iloc[-1]) * 100
+    m_text, m_pts = macd_state(macd, sig)
+    pts = rsi_points(r) + bollinger_points(b) + m_pts
     return {
-        "RSI(14)": round(float(rsi.iloc[-1]), 1),
-        "볼린저 위치(%B)": round(float(pct_b.iloc[-1]) * 100, 1),
-        "MACD 상태": macd_state(macd, sig),
+        "RSI(14)": round(r, 1),
+        "볼린저 위치(%B)": round(b, 1),
+        "MACD 상태": m_text,
+        "점수": pts,
+        "의견": opinion(pts),
     }
 
 
-def macd_state(macd: pd.Series, sig: pd.Series) -> str:
-    """MACD 상태를 구체적으로 표시: 돌파(오늘) / 위·아래 + 상승·약화·하락·회복 + 0선 위치."""
+def rsi_points(r: float) -> int:
+    """과매도(30 이하)일수록 매수 쪽 점수, 과열(70 이상)은 감점."""
+    if r <= 30:
+        return 2
+    if r <= 40:
+        return 1
+    if r >= 70:
+        return -2
+    return 0
+
+
+def bollinger_points(b: float) -> int:
+    """%B(0=하단, 100=상단): 하단 근처면 가점, 상단 근처면 감점."""
+    if b <= 20:
+        return 2
+    if b <= 40:
+        return 1
+    if b >= 80:
+        return -1
+    return 0
+
+
+def opinion(points: int) -> str:
+    if points >= 4:
+        return "Strong buy"
+    if points >= 2:
+        return "Buy"
+    return "Hold"
+
+
+def macd_state(macd: pd.Series, sig: pd.Series) -> tuple[str, int]:
+    """MACD 상태 문장과 점수. 상향 돌파 +2, 위+상승 +1, 아래+회복 +1, 위+약화 0, 아래+하락 -1, 하향 돌파 -2."""
     hist = macd - sig
     m, s = float(macd.iloc[-1]), float(sig.iloc[-1])
     pm, ps = float(macd.iloc[-2]), float(sig.iloc[-2])
     h_now, h_prev = float(hist.iloc[-1]), float(hist.iloc[-2])
     zero = "0선 위" if m > 0 else "0선 아래"
     if pm <= ps and m > s:
-        return f"시그널선 상향 돌파 (오늘) · {zero}"
+        return f"시그널선 상향 돌파 (오늘) · {zero}", 2
     if pm >= ps and m < s:
-        return f"시그널선 하향 돌파 (오늘) · {zero}"
+        return f"시그널선 하향 돌파 (오늘) · {zero}", -2
     if m > s:
-        trend = "상승 중" if h_now > h_prev else "위에서 약화 중"
-        return f"시그널선 위 · {trend} · {zero}"
-    trend = "하락 중" if h_now < h_prev else "아래에서 회복 중"
-    return f"시그널선 아래 · {trend} · {zero}"
+        if h_now > h_prev:
+            return f"시그널선 위 · 상승 중 · {zero}", 1
+        return f"시그널선 위 · 위에서 약화 중 · {zero}", 0
+    if h_now > h_prev:
+        return f"시그널선 아래 · 아래에서 회복 중 · {zero}", 1
+    return f"시그널선 아래 · 하락 중 · {zero}", -1
 
 
 def main() -> None:
@@ -88,10 +126,9 @@ def main() -> None:
                 "종가": round(float(df["close"].iloc[-1]), 2),
                 **info,
                 "근거": evidence,
-                "표시": "참고 후보 · 근거 약함",
             })
 
-    res = pd.DataFrame(out).sort_values("종목").reset_index(drop=True)
+    res = pd.DataFrame(out).sort_values(["점수", "종목"], ascending=[False, True]).reset_index(drop=True)
     res.insert(0, "유니버스 기준일", base_date)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     res.to_csv(OUT, index=False, encoding="utf-8-sig")

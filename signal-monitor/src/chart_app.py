@@ -716,15 +716,17 @@ def render_header() -> None:
 
 
 def render_screening() -> None:
-    """스크리닝 탭: 핵심 가설(200일선 위 + 거래량 마름)로 찾은 종목과 근거.
+    """스크리닝 탭: 핵심 가설(종가 > 200일선 + 거래량 마름)에 해당하는 종목과 규칙 기반 의견.
 
-    결과 파일은 scripts/screen_core.py가 만듭니다. 근거가 약하므로 '참고 후보'로만 보여 줍니다.
+    의견은 RSI(30 이하 가점), 볼린저 위치(하단 근처 가점), MACD 상태를 합산한 참고 규칙입니다.
+    검증되지 않은 규칙이므로 추천이 아니라 확인용입니다.
     """
     path = ROOT / "reports" / "screener_core.csv"
     st.markdown("**스크리닝 · 핵심 가설: 종가 > 200일선 + 거래량 마름**")
     st.caption(
-        "조건은 두 가지뿐입니다. RSI·볼린저 위치·MACD는 종목의 현재 상태를 보여 줄 뿐 조건이 아닙니다. "
-        "과거 근거(t 1.46, 승률 45.8%)가 약하므로 추천이 아니라 확인할 후보 목록입니다."
+        "의견 기준(점수 합계): RSI 30 이하 +2 · 볼린저 하단 근처(%B 20 이하) +2 · "
+        "MACD 상향 돌파(오늘) +2, 위에서 상승 +1, 아래에서 회복 +1. "
+        "합계 4 이상 Strong buy, 2~3 Buy, 그 외 Hold. 검증되지 않은 참고 규칙입니다."
     )
     if not path.exists():
         st.info("스크리닝 결과가 없습니다. 터미널에서 `python scripts/screen_core.py`를 실행하세요.")
@@ -732,8 +734,22 @@ def render_screening() -> None:
     res = pd.read_csv(path, encoding="utf-8-sig")
     base = res["유니버스 기준일"].iloc[0] if len(res) and "유니버스 기준일" in res.columns else "-"
     st.write(f"유니버스 기준일 {base} · 해당 종목 {len(res)}개")
-    cols = [c for c in ["종목", "종가", "RSI(14)", "볼린저 위치(%B)", "MACD 상태", "표시"] if c in res.columns]
-    st.dataframe(res[cols], hide_index=True, use_container_width=True)
+    cols = [c for c in ["종목", "종가", "RSI(14)", "볼린저 위치(%B)", "MACD 상태", "의견", "점수"] if c in res.columns]
+    st.dataframe(
+        res[cols],
+        hide_index=True,
+        use_container_width=True,
+        height=520,
+        column_config={
+            "종목": st.column_config.TextColumn("종목", width="small"),
+            "종가": st.column_config.NumberColumn("종가", format="%.2f", width="small"),
+            "RSI(14)": st.column_config.NumberColumn("RSI(14)", format="%.1f", width="small"),
+            "볼린저 위치(%B)": st.column_config.NumberColumn("볼린저 %B", format="%.1f", width="small"),
+            "MACD 상태": st.column_config.TextColumn("MACD 상태", width="large"),
+            "의견": st.column_config.TextColumn("의견", width="small"),
+            "점수": st.column_config.NumberColumn("점수", format="%d", width="small"),
+        },
+    )
 
 
 def main() -> None:
