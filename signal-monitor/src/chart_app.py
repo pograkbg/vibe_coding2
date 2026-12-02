@@ -20,7 +20,6 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from src.analyst import fetch_analyst_raw, normalize_analyst, yahoo_symbol
-from src.backtest_stats import stats_table
 from src.collectors import fetch_ohlcv
 from src.collectors.base import DataError
 from src.config import CONFIG_DIR, ConfigError, Ticker, load_signal_settings, load_watchlist
@@ -119,15 +118,10 @@ def render_side_panel(ticker: Ticker, df: pd.DataFrame, settings: dict) -> None:
     full = analyze_ticker(ticker, df, settings, window=1, sell_scope="all")
     price = float(df["close"].iloc[-1])
 
-    st.markdown("**현재 상태**")
     snap = full.snapshot
     last_rsi = rsi(df["close"].astype(float), 14).dropna()
     rsi_txt = f"{last_rsi.iloc[-1]:.1f}" if len(last_rsi) else "-"
-    st.write(
-        f"- 오늘 발생한 매수 시그널: {snap['matched_count']}개\n"
-        f"- 오늘 발생한 매도 시그널: {snap['sell_matched_count']}개\n"
-        f"- 종가 {price:,.2f}, RSI(14) {rsi_txt}"
-    )
+    st.write(f"오늘 매수 {snap['matched_count']}개 · 매도 {snap['sell_matched_count']}개 · RSI(14) {rsi_txt}")
 
     st.markdown("**시그널별 과거 통계**")
     horizon = full.horizons[-1]
@@ -502,14 +496,12 @@ def render_chart() -> None:
     choice = st.session_state["ticker_choice"]
 
     # 상단 툴바: 차트 표시 기간, 통계 기간, 중복 판정 설정
-    tb1, tb2, tb3 = st.columns([1.2, 1.2, 2.0])
+    tb1, tb2 = st.columns([1.2, 2.0])
     display_label = tb1.selectbox("차트 기간", period_labels, index=period_labels.index(DEFAULT_DISPLAY))
-    stats_label = tb2.selectbox("통계 기간", period_labels, index=period_labels.index(DEFAULT_STATS))
-    window = tb3.slider("중복 판정 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
+    window = tb2.slider("중복 판정 (거래일)", MIN_WINDOW, MAX_WINDOW, 1)
     mode = "시그널"  # 중복은 발생한 시그널 개수로 셉니다 (패밀리 집계 개념은 화면에서 제외)
 
     display_days = PERIODS[display_label]
-    stats_days = PERIODS[stats_label]
 
     t_cfg = labels[choice]
     ticker = Ticker(
@@ -588,9 +580,9 @@ def render_chart() -> None:
             render_news(ticker)
 
     st.divider()
-    # 하단: 시그널 이력과 사후 통계를 탭으로 나눠 한 화면에서 전환해 봅니다
-    tab_hist, tab_stat = st.tabs([f"시그널 이력 ({display_label})", f"사후 수익률 통계 ({stats_label})"])
-    with tab_hist:
+    # 하단: 시그널 발생 이력 (사후 통계는 우측 '시그널 통계' 탭에서 확인)
+    st.subheader(f"시그널 발생 이력 ({display_label})")
+    with st.container():
         view_df = _slice(df, display_days)
         view_start = view_df.index[0]
         rows = []
@@ -604,32 +596,6 @@ def render_chart() -> None:
             st.dataframe(hist, use_container_width=True, hide_index=True)
         else:
             st.write("표시 기간에 발생한 시그널이 없습니다.")
-
-    with tab_stat:
-        stats_df = _slice(df, stats_days)
-        stats_results = {sid: res.signal_results[sid].loc[stats_df.index] for sid in sel_ids}
-        stats = stats_table(stats_df, stats_results)
-        stats = stats.copy()
-        stats["시그널"] = stats["signal_id"].map(names)
-        stats = stats.rename(
-            columns={
-                "horizon_days": "보유 거래일",
-                "n": "발생 횟수",
-                "mean_pct": "평균 수익률(%)",
-                "median_pct": "중앙값(%)",
-                "win_rate_pct": "승률(%)",
-                "baseline_win_rate_pct": "기준선 승률(%)",
-                "win_rate_diff_pp": "차이(%p)",
-                "small_sample": "표본 부족",
-            }
-        )
-        cols = ["시그널", "보유 거래일", "발생 횟수", "승률(%)", "기준선 승률(%)", "차이(%p)", "평균 수익률(%)", "중앙값(%)", "표본 부족"]
-        st.dataframe(stats[cols].round(2), use_container_width=True, hide_index=True)
-        st.caption(
-            "기준선 승률은 같은 종목의 해당 통계 기간 전체 날짜에서 보유 기간 뒤 상승한 비율입니다. "
-            "차이가 0보다 커야 시그널이 확률을 높인다고 볼 수 있습니다. "
-            "표본 부족(30건 미만)은 참고용이며, 체결 비용과 슬리피지는 반영하지 않았습니다."
-        )
 
 
 CSS = """
