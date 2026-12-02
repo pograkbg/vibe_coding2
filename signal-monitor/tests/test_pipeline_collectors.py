@@ -80,7 +80,9 @@ def test_analyze_ticker_returns_snapshot_and_stats(settings):
     assert res.as_of == df.index[-1].date()
     assert res.snapshot["matched_count"] >= 0
     assert res.snapshot["family_count"] <= res.snapshot["matched_count"]
-    assert set(res.stats["signal_id"]) == set(REGISTRY)
+    # 미보유 종목은 held_only 기본값에 따라 매도 시그널을 계산하지 않음 (PRD v2 §5.2)
+    buy_ids = {sid for sid, cls in REGISTRY.items() if cls.direction == "buy"}
+    assert set(res.stats["signal_id"]) == buy_ids
     assert res.stale is True  # 2030년 기준이면 데이터가 지연된 것으로 판정
 
 

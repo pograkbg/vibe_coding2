@@ -15,6 +15,7 @@ from typing import Any
 from src.config import CONFIG_DIR, ConfigError, Ticker, parse_ticker
 
 WATCHLIST_PATH = CONFIG_DIR / "watchlist.json"
+POSITION_KEYS = ("held", "entry_price", "entry_date", "take_profit_price")
 
 
 def _load_items(path: Path) -> list[dict[str, Any]]:
@@ -122,7 +123,12 @@ def save_edits(path: Path, rows: list[dict[str, Any]]) -> None:
         if t is None:
             errors.append(f"{market} {code}")
             continue
-        out.append(_serialize(t, overrides=base.get("overrides"), asset_type=base.get("asset_type")))
+        saved = _serialize(t, overrides=base.get("overrides"), asset_type=base.get("asset_type"))
+        # 보유 정보(선택 입력)는 편집 화면에 없어도 저장 시 보존합니다
+        for key in POSITION_KEYS:
+            if key in base:
+                saved[key] = base[key]
+        out.append(saved)
     if errors:
         raise ValueError(f"형식이 잘못된 항목이 있어 저장하지 않았습니다: {', '.join(errors)}")
     _write_items(path, out)

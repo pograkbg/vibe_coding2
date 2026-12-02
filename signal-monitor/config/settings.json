@@ -1,0 +1,10 @@
+{
+  "_comment": "전역 선택 옵션 (PRD v2 §5). 값을 바꾸면 다음 실행부터 적용됩니다.",
+  "markets": ["US", "KR"],
+  "horizon_profile": "short",
+  "sell_scope": "held_only",
+  "regime_mode": "label",
+  "round_trip_cost_pct": 0.2,
+  "request_interval_sec": 0.5,
+  "report_send_policy": "always"
+}

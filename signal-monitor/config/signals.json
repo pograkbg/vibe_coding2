@@ -1,5 +1,5 @@
 {
-  "_comment": "1차 MVP 시그널 7종 (가격·거래량 6종 + 목표가 1종). family: momentum | trend | volume | valuation",
+  "_comment": "매수 시그널 7종 + 매도 시그널 5종 (PRD v2 §6). family: momentum | trend | volume | valuation | risk. COMBO_RSI_MACD는 검증 게이트 통과 전까지 비활성 (PRD v2 §6.5).",
   "signals": {
     "RSI_REBOUND": {
       "enabled": true,
@@ -37,9 +37,34 @@
       "params": {}
     },
     "COMBO_RSI_MACD": {
-      "enabled": true,
+      "enabled": false,
       "family": "momentum",
       "params": { "rsi_period": 14, "rsi_threshold": 35, "lookback": 5, "macd_fast": 12, "macd_slow": 26, "macd_signal": 9 }
+    },
+    "SELL_STOP_LOSS": {
+      "enabled": true,
+      "family": "risk",
+      "params": { "stop_pct": 0.08 }
+    },
+    "SELL_TRAILING_STOP": {
+      "enabled": true,
+      "family": "risk",
+      "params": { "window": 20, "atr_period": 14, "atr_mult": 2.0 }
+    },
+    "SELL_MA_BREAKDOWN": {
+      "enabled": true,
+      "family": "trend",
+      "params": { "window": 20 }
+    },
+    "SELL_MACD_BEAR_CROSS": {
+      "enabled": true,
+      "family": "momentum",
+      "params": { "fast": 12, "slow": 26, "signal": 9 }
+    },
+    "SELL_TARGET_REACHED": {
+      "enabled": true,
+      "family": "valuation",
+      "params": {}
     }
   }
 }
